@@ -170,6 +170,18 @@ If `NEUROOPS_API_KEY` is set, provide the same key to the UI before loading it:
 
 You can also run `localStorage.setItem('neuroops_api_key', 'your-key')` in the browser console. Do not store production keys in shared browsers.
 
+### Run the stack and live smoke test
+
+```bash
+cp .env.example .env   # optional: set API keys, or leave blank for mock mode
+docker compose up -d --build
+docker compose ps      # wait for detector, agent, and remediator to be healthy
+python scripts/smoke_test.py
+docker compose down    # stop the stack
+```
+
+The smoke test checks detector, agent, and remediator endpoints, including the approval and rollback flow. For local mock runs, set `NEUROOPS_NON_INTERACTIVE=true` in `.env` so the CLI approval prompt does not wait for input. If `NEUROOPS_API_KEY` is set, export the same value before running the script. The test uses mock LLM and mock Kubernetes mode when keys and a cluster are not configured.
+
 ### Run services individually
 
 ```bash
