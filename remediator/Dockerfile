@@ -13,8 +13,8 @@ COPY requirements.txt .
 # Install dependencies
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy the rest of the application source code
-COPY . .
+# Copy the remediator package under /app/remediator
+COPY . /app/remediator
 
 # Create a non-root user 'neuroops' (uid 1001)
 RUN useradd -u 1001 -m neuroops && \
@@ -23,6 +23,8 @@ RUN useradd -u 1001 -m neuroops && \
 # Set the active user to 'neuroops'
 USER neuroops
 
+ENV PYTHONPATH=/app:/app/remediator
+
 EXPOSE 8003
 
 # Healthcheck configuration using curl
@@ -30,4 +32,4 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
   CMD curl -f http://localhost:8003/health || exit 1
 
 # Command to run the application
-CMD ["uvicorn", "server:app", "--host", "0.0.0.0", "--port", "8003"]
+CMD ["uvicorn", "remediator.server:app", "--host", "0.0.0.0", "--port", "8003"]
