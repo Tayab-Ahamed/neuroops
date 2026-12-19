@@ -19,6 +19,14 @@ async def test_route_based_on_confidence():
     state_ok: AgentState = {"confidence": 0.8, "requires_human_approval": False}
     assert route_based_on_confidence(state_ok) == "remediate"
 
+    # 4. Guarded action with execution enabled goes through the server approval gate
+    state_guarded: AgentState = {
+        "confidence": 0.8,
+        "requires_human_approval": True,
+        "execute_remediation": True,
+    }
+    assert route_based_on_confidence(state_guarded) == "remediate"
+
 
 @pytest.mark.asyncio
 async def test_full_graph_execution_mock_path(monkeypatch):

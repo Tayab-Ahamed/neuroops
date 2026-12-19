@@ -9,15 +9,24 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 ## [Unreleased]
 
 ### Added
-- Helm chart for production Kubernetes deployment (`helm/neuroops/`)
+- Helm chart for production Kubernetes deployment (`helm/neuroops/`) with shared ReadWriteMany remediator database PVC
 - API key authentication + rate limiting on all 3 FastAPI services
 - Two-way Slack app: button clicks now trigger actual remediation execution
 - Predictive alerting panel in Web UI (pre-breach warnings from `/alerts/predictive`)
 - Multi-cluster remediation support via `KUBECONFIG_CONTEXT` env var
 - `CHANGELOG.md`, GitHub issue templates, PR template
+- Server-side policy engine (`allow`, `require_approval`, `deny`), persistent approvals with API, dry-run flag, and audit execution IDs
+- Atomic single-use approval consumption across multiple remediator pods
+- Capacity Planner agent and Runbook Advisor agent in the LangGraph pipeline
+- Runbook catalog and API (`GET /runbooks`, `GET /runbooks/{id}`)
+- Operator feedback loop (`POST /incidents/{id}/feedback`, `GET /analytics/feedback`)
+- SLO error-budget analytics (`GET /analytics/slo`) and markdown incident reports (`GET /incidents/{id}/report`)
+- `rollout_restart` remediation action for rolling deployment restarts
+- Incident replay endpoint (`POST /incidents/{id}/replay`) and guarded-action routing
 
 ### Fixed
 - 20 broken tests in `remediator/tests/` (timeout message mismatch, bare Exception not caught, isatty guard)
+- Action exception handling, timeout loops, verifier retries, detector scraper failures, and non-ASCII auth header comparison
 
 ---
 

@@ -67,6 +67,8 @@ async def supervisor_synthesize_node(state: AgentState) -> dict:
     topologist = state.get("topologist_findings") or {}
     historian = state.get("historian_findings") or {}
     logs = state.get("log_findings") or {}
+    capacity = state.get("capacity_findings") or {}
+    runbook = state.get("runbook_findings") or {}
 
     memory = IncidentMemory()
     metric_vector = extract_metric_vector(alert.metric_snapshot)
@@ -102,7 +104,7 @@ async def supervisor_synthesize_node(state: AgentState) -> dict:
             "confidence": confidence,
             "recommended_action": action,
             "requires_human_approval": requires_human,
-            "reasoning": f"Synthesized reasoning: Detective blamed '{detective.get('likely_origin')}', Topologist saw bottleneck '{topologist.get('bottleneck')}', Historian flagged commit '{suspect}', Logs flagged '{logs.get('reasoning')}'.",
+            "reasoning": f"Synthesized reasoning: Detective blamed '{detective.get('likely_origin')}', Topologist saw bottleneck '{topologist.get('bottleneck')}', Historian flagged commit '{suspect}', Logs flagged '{logs.get('reasoning')}', Capacity pressure is '{capacity.get('pressure_level', 'unknown')}' with focus '{capacity.get('recommended_focus', 'unknown')}', Runbook is '{runbook.get('runbook_id', 'rb-generic-triage')}'.",
             "tool_called": "none",
             "tokens_used": 1500,
             "similar_incidents": similar_incidents,
@@ -138,6 +140,10 @@ async def supervisor_synthesize_node(state: AgentState) -> dict:
                 f"{historian}\n\n"
                 f"5. LOG TRIAGE FINDINGS (Container Logs):\n"
                 f"{logs}\n\n"
+                f"6. CAPACITY PLANNER FINDINGS (Resource Pressure):\n"
+                f"{capacity}\n\n"
+                f"7. RUNBOOK ADVISOR FINDINGS (Matched Runbook):\n"
+                f"{runbook}\n\n"
                 f"{context_str}"
                 f"Synthesize this diagnostic information into a Root Cause Hypothesis.\n"
                 f"Refer to the Remediation Decision Tree:\n"

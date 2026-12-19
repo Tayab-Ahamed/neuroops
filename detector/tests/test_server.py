@@ -50,6 +50,15 @@ def test_alerts_endpoint():
     assert response.json() == []
 
 
+def test_alerts_require_api_key_when_configured(monkeypatch):
+    active_alerts.clear()
+    monkeypatch.setenv("NEUROOPS_API_KEY", "secret-key")
+    assert client.get("/alerts").status_code == 401
+    assert client.get("/alerts", headers={"X-API-Key": "wrong"}).status_code == 401
+    assert client.get("/alerts", headers={"X-API-Key": "secret-key"}).status_code == 200
+    assert client.get("/health").status_code == 200
+
+
 @patch("server.collect_historical_baseline")
 def test_train_endpoint(mock_collect):
     # Mock return value of collect_historical_baseline

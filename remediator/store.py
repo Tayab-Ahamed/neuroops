@@ -84,6 +84,18 @@ class RemediationStore:
                             created_at REAL NOT NULL
                         )
                         """)
+                    conn.execute("""
+                        CREATE TABLE IF NOT EXISTS remediation_approvals (
+                            incident_id TEXT PRIMARY KEY,
+                            action TEXT,
+                            status TEXT NOT NULL,
+                            source TEXT,
+                            payload_json TEXT,
+                            created_at REAL NOT NULL,
+                            updated_at REAL NOT NULL,
+                            expires_at REAL NOT NULL
+                        )
+                        """)
                     conn.commit()
 
             self._with_retry(operation)
@@ -178,6 +190,152 @@ class RemediationStore:
             rows = self._with_retry(operation)
         return [row["created_at"] for row in rows]
 
+    def save_approval(self, record: dict[str, Any]) -> None:
+        now = time.time()
+        with self._lock:
+
+            def operation() -> None:
+                with self._connect() as conn:
+                    conn.execute("PRAGMA busy_timeout=30000")
+                    conn.execute(
+                        """
+                        INSERT INTO remediation_approvals (
+                            incident_id, action, status, source, payload_json,
+                            created_at, updated_at, expires_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(incident_id) DO UPDATE SET
+                            action = excluded.action,
+                            status = excluded.status,
+                            source = excluded.source,
+                            payload_json = excluded.payload_json,
+                            updated_at = excluded.updated_at,
+                            expires_at = excluded.expires_at
+                        """,
+                        (
+                            record["incident_id"],
+                            record.get("action"),
+                            record.get("status", "pending"),
+                            record.get("source"),
+                            (
+                                json.dumps(record["payload"])
+                                if record.get("payload") is not None
+                                else None
+                            ),
+                            record.get("created_at", now),
+                            record.get("updated_at", now),
+                            record.get("expires_at", now),
+                        ),
+                    )
+                    conn.commit()
+
+            self._with_retry(operation)
+
+    def get_approval(self, incident_id: str) -> dict[str, Any] | None:
+        with self._lock:
+
+            def operation() -> sqlite3.Row | None:
+                with self._connect() as conn:
+                    conn.execute("PRAGMA busy_timeout=30000")
+                    return conn.execute(
+                        "SELECT * FROM remediation_approvals WHERE incident_id = ?",
+                        (incident_id,),
+                    ).fetchone()
+
+            row = self._with_retry(operation)
+        return self._approval_row_to_dict(row) if row else None
+
+    def consume_approval(
+        self, incident_id: str, action: str | None = None
+    ) -> dict[str, Any] | None:
+        """Atomically claim an approved, unexpired approval for one execution.
+
+        Uses BEGIN IMMEDIATE so only one connection (in this process or another
+        remediator pod sharing the database file) can claim the record. The
+        record is deleted in the same transaction. Returns the claimed record,
+        or None when the approval is missing, expired, already consumed, or
+        was granted for a different action.
+        """
+        now = time.time()
+        with self._lock:
+
+            def operation() -> dict[str, Any] | None:
+                conn = self._connect()
+                try:
+                    conn.execute("PRAGMA busy_timeout=30000")
+                    conn.execute("BEGIN IMMEDIATE")
+                    row = conn.execute(
+                        """
+                        SELECT * FROM remediation_approvals
+                        WHERE incident_id = ? AND status = 'approved' AND expires_at > ?
+                        """,
+                        (incident_id, now),
+                    ).fetchone()
+                    if row is None:
+                        conn.rollback()
+                        return None
+                    record = self._approval_row_to_dict(row)
+                    if action and record.get("action") and record["action"] != action:
+                        conn.rollback()
+                        return None
+                    conn.execute(
+                        "DELETE FROM remediation_approvals WHERE incident_id = ?",
+                        (incident_id,),
+                    )
+                    conn.commit()
+                    return record
+                except Exception:
+                    conn.rollback()
+                    raise
+                finally:
+                    conn.close()
+
+            return self._with_retry(operation)
+
+    def list_approvals(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self._lock:
+
+            def operation() -> list[sqlite3.Row]:
+                with self._connect() as conn:
+                    conn.execute("PRAGMA busy_timeout=30000")
+                    return conn.execute(
+                        """
+                        SELECT * FROM remediation_approvals
+                        ORDER BY updated_at DESC
+                        LIMIT ?
+                        """,
+                        (limit,),
+                    ).fetchall()
+
+            rows = self._with_retry(operation)
+        return [self._approval_row_to_dict(row) for row in rows]
+
+    def delete_approval(self, incident_id: str) -> None:
+        with self._lock:
+
+            def operation() -> None:
+                with self._connect() as conn:
+                    conn.execute("PRAGMA busy_timeout=30000")
+                    conn.execute(
+                        "DELETE FROM remediation_approvals WHERE incident_id = ?",
+                        (incident_id,),
+                    )
+                    conn.commit()
+
+            self._with_retry(operation)
+
+    @staticmethod
+    def _approval_row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "incident_id": row["incident_id"],
+            "action": row["action"],
+            "status": row["status"],
+            "source": row["source"],
+            "payload": json.loads(row["payload_json"]) if row["payload_json"] else None,
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+            "expires_at": row["expires_at"],
+        }
+
     def clear(self) -> None:
         with self._lock:
 
@@ -185,6 +343,7 @@ class RemediationStore:
                 with self._connect() as conn:
                     conn.execute("PRAGMA busy_timeout=30000")
                     conn.execute("DELETE FROM remediation_actions")
+                    conn.execute("DELETE FROM remediation_approvals")
                     conn.commit()
 
             self._with_retry(operation)

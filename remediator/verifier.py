@@ -8,6 +8,11 @@ import structlog
 logger = structlog.get_logger()
 
 
+def _api_key_headers() -> dict[str, str]:
+    key = os.getenv("NEUROOPS_API_KEY", "")
+    return {"X-API-Key": key} if key else {}
+
+
 def verify_resolution(alert: dict[str, Any] | Any, timeout_seconds: int = 120) -> bool:
     """
     Polls the detector /alerts endpoint every 5 seconds.
@@ -48,7 +53,7 @@ def verify_resolution(alert: dict[str, Any] | Any, timeout_seconds: int = 120) -
         try:
             # Poll detector `/alerts` endpoint
             with httpx.Client(timeout=3.0) as client:
-                response = client.get(f"{detector_url}/alerts")
+                response = client.get(f"{detector_url}/alerts", headers=_api_key_headers())
                 if response.status_code == 200:
                     active_alerts = response.json()
 

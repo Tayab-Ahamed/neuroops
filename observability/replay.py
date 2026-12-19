@@ -115,7 +115,11 @@ def fetch_from_sqlite(db_path: str, incident_id: str):
 def list_incidents_from_api(agent_url: str):
     """Fetches the incident list from the running Agent service."""
     try:
-        response = httpx.get(f"{agent_url}/incidents?limit=50", timeout=5.0)
+        api_key = os.getenv("NEUROOPS_API_KEY", "")
+        headers = {"X-API-Key": api_key} if api_key else {}
+        response = httpx.get(
+            f"{agent_url}/incidents?limit=50", timeout=5.0, headers=headers
+        )
         response.raise_for_status()
         return response.json()
     except Exception as e:

@@ -10,8 +10,14 @@ data:
   OTEL_COLLECTOR_ENDPOINT: {{ .Values.otel.collectorEndpoint | quote }}
   TARGET_NAMESPACE: {{ .Values.app.targetNamespace | quote }}
   CONFIDENCE_THRESHOLD: {{ .Values.app.confidenceThreshold | quote }}
+  AUTONOMOUS_CONFIDENCE_THRESHOLD: {{ .Values.app.autonomousConfidenceThreshold | quote }}
   ANOMALY_CONTAMINATION: {{ .Values.app.anomalyContamination | quote }}
+  REMEDIATION_PROTECTED_NAMESPACES: {{ .Values.app.remediationProtectedNamespaces | quote }}
+  REMEDIATION_DENIED_ACTIONS: {{ .Values.app.remediationDeniedActions | quote }}
+  REMEDIATION_MAX_REPLICAS: {{ .Values.app.remediationMaxReplicas | quote }}
+  SLACK_APPROVAL_TTL_SECONDS: {{ .Values.app.slackApprovalTtlSeconds | quote }}
   SLACK_CHANNEL_ID: {{ .Values.app.slackChannelId | quote }}
   DETECTOR_URL: {{ printf "http://%s-detector:%d" (include "neuroops.fullname" .) (int .Values.detector.service.port) | quote }}
   AGENT_URL: {{ printf "http://%s-agent:%d" (include "neuroops.fullname" .) (int .Values.agent.service.port) | quote }}
   REMEDIATOR_URL: {{ printf "http://%s-remediator:%d" (include "neuroops.fullname" .) (int .Values.remediator.service.port) | quote }}
+  REMEDIATOR_DB_PATH: "/app/checkpoints/remediator.db"

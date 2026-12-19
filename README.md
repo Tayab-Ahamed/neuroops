@@ -55,20 +55,22 @@ flowchart TD
     E --> F
 
     subgraph DIAGNOSE["🧬 DIAGNOSE — LangGraph Fan-Out"]
-        F[Supervisor Init\nIncident ID + OTel Trace] --> G1 & G2 & G3 & G4
+        F[Supervisor Init\nIncident ID + OTel Trace] --> G1 & G2 & G3 & G4 & G5 & G6
         G1[🔎 Detective\nMetric Correlation]
         G2[🗺️ Topologist\nTrace Analysis]
         G3[📜 Historian\nDeploy Timeline]
         G4[📋 Log Analyser\nPod Logs]
-        G1 & G2 & G3 & G4 --> H[🧠 Supervisor\nRoot Cause + Confidence]
+        G5[📈 Capacity Planner\nResource Headroom]
+        G6[📘 Runbook Advisor\nResponse Playbook]
+        G1 & G2 & G3 & G4 & G5 & G6 --> H[🧠 Supervisor\nRoot Cause + Confidence]
     end
 
     H -- "< 0.55" --> I[👤 Escalate\nto Human]
     H -- ">= 0.65" --> J
 
     subgraph REMEDIATE["🔧 REMEDIATE"]
-        J{Action?} -- "restart / scale" --> K[⚡ Auto-Execute]
-        J -- "rollback / PR" --> L[🔔 Slack Approval\nThen Execute]
+        J{Action?} -- "restart / rollout_restart / scale" --> K[⚡ Auto-Execute]
+        J -- "rollback / patch / PR" --> L[🔔 Approval Gate\nThen Execute]
         K & L --> M[✅ Verify Resolution]
     end
 
@@ -78,6 +80,23 @@ flowchart TD
     style DIAGNOSE fill:#1a1a2e,stroke:#FF6B35,color:#fff
     style REMEDIATE fill:#1a1a2e,stroke:#00C853,color:#fff
 ```
+
+---
+
+## 🛡️ Safety & Governance
+
+- **Policy engine:** Every remediation is checked on the server. Policy returns `allow`, `require_approval`, or `deny`. Client flags cannot bypass it.
+- **Hard guardrails:** Protected namespaces and denied actions are blocked. Scale requests are capped by `REMEDIATION_MAX_REPLICAS`.
+- **Evidence-bound approvals:** Approval records include the request reasoning, confidence, action, expiry, and source. Records are stored in SQLite and can be listed through `GET /approvals`.
+- **Single-use approvals:** Approval consumption is atomic in SQLite. Concurrent retries cannot execute the same approved action twice, including across multiple remediator pods.
+- **Shared approval storage:** The Helm chart mounts a shared `ReadWriteMany` volume for the remediator database. Approval reads always come from the database, not a per-pod cache.
+- **Runbook guidance:** The Runbook Advisor agent selects a runbook with steps, verification checks, and rollback steps. Browse the catalog at `GET /runbooks`.
+- **Capacity planning:** The Capacity Planner agent scores resource pressure and headroom, and suggests `scale`, `restart`, `investigate`, or `monitor`.
+- **Feedback loop:** Operators can mark a diagnosis correct or wrong. `GET /analytics/feedback` reports diagnosis accuracy.
+- **SLO and reporting:** `GET /analytics/slo` reports availability and error-budget burn. `GET /incidents/{id}/report` exports a markdown incident report.
+- **Dry-run simulation:** Send `"dry_run": true` on `/remediate` to test a decision without changing the cluster.
+- **Audit trail:** Action metadata includes an execution ID, policy decision, policy reason, approval source, and dry-run flag.
+- **API and callback security:** Business endpoints use `X-API-Key` when `NEUROOPS_API_KEY` is set. Slack callbacks use `SLACK_SIGNING_SECRET` when set. `/health` and `/metrics` stay open for probes and scraping.
 
 ---
 
@@ -143,6 +162,14 @@ docker compose up --build
 Services: **:8001** Detector · **:8002** Agent · **:8003** Remediator  
 Open `web-ui/index.html` for the live dashboard.
 
+If `NEUROOPS_API_KEY` is set, provide the same key to the UI before loading it:
+
+```html
+<script>window.NEUROOPS_API_KEY = 'your-key';</script>
+```
+
+You can also run `localStorage.setItem('neuroops_api_key', 'your-key')` in the browser console. Do not store production keys in shared browsers.
+
 ### Run services individually
 
 ```bash
@@ -183,8 +210,16 @@ CONFIDENCE_THRESHOLD=0.65             # Below → human escalation
 AUTONOMOUS_CONFIDENCE_THRESHOLD=0.65  # Actions above this run autonomously
 ANOMALY_CONTAMINATION=0.05
 
-# ChatOps
+# Security & ChatOps
+NEUROOPS_API_KEY=                     # Enables X-API-Key auth on all services
 SLACK_WEBHOOK_URL=https://hooks.slack.com/...   # Optional
+SLACK_SIGNING_SECRET=                 # Verifies Slack callback signatures
+SLACK_APPROVAL_TTL_SECONDS=1800       # Pending approval lifetime
+
+# Remediation policy
+REMEDIATION_PROTECTED_NAMESPACES=kube-system,kube-public,kube-node-lease
+REMEDIATION_DENIED_ACTIONS=           # Comma-separated actions always denied
+REMEDIATION_MAX_REPLICAS=20           # Maximum replicas for scale actions
 ```
 
 ---
@@ -206,16 +241,31 @@ SLACK_WEBHOOK_URL=https://hooks.slack.com/...   # Optional
 | `GET` | `/incidents` | All persisted incidents |
 | `GET` | `/incidents/{id}` | Single incident + full RCA trace |
 | `GET` | `/incidents/{id}/similar` | Top-K similar incidents (RAG) |
+| `GET` | `/incidents/{id}/report` | Markdown incident report with trace and remediation result |
+| `POST` | `/incidents/{id}/feedback` | Record operator feedback on diagnosis accuracy |
 | `GET` | `/analytics/mttr` | p50/p95/p99 MTTR per service |
 | `GET` | `/analytics/sla` | SLA breach + autonomous resolution rate |
+| `GET` | `/analytics/slo` | Availability, error-budget burn, and SLO status |
+| `GET` | `/analytics/feedback` | Diagnosis accuracy from operator feedback |
 | `GET` | `/analytics/cost` | LLM token + USD cost tracking |
+| `GET` | `/analytics/resolution` | Autonomous resolution percentage |
+| `GET` | `/runbooks` | Built-in runbook catalog |
+| `GET` | `/runbooks/{id}` | One runbook with steps, checks, and rollback steps |
+| `GET` | `/stream/incidents` | Live incident stream (SSE) |
 
 ### Remediator — `:8003`
 | Method | Endpoint | Description |
 |:---:|:---|:---|
-| `POST` | `/remediate` | Execute remediation action |
+| `POST` | `/remediate` | Evaluate policy and execute or gate a remediation (restart, rollout_restart, rollback, scale, patch_configmap, open_pr) |
+| `GET` | `/policy` | Effective safety policy |
+| `GET` | `/approvals` | Pending and decided approvals with evidence |
+| `POST` | `/approvals/{incident_id}` | Record an approve or reject decision |
+| `GET` | `/actions` | Remediation history |
+| `POST` | `/slack/interactions` | Slack approval callback |
 | `GET` | `/health` | Health + action count |
 | `GET` | `/metrics` | Prometheus scrape endpoint |
+
+When `NEUROOPS_API_KEY` is configured, send `X-API-Key` on business endpoints. `/health` and `/metrics` do not need a key.
 
 ---
 
@@ -224,7 +274,7 @@ SLACK_WEBHOOK_URL=https://hooks.slack.com/...   # Optional
 ```
 neuroops/
 ├── detector/              # Anomaly detection — Isolation Forest + Ridge Regression
-├── agent/                 # LangGraph RCA — Detective, Topologist, Historian, Supervisor
+├── agent/                 # LangGraph RCA — Detective, Topologist, Historian, Log Analyser, Capacity Planner, Runbook Advisor, Supervisor
 ├── remediator/            # Actions — restart, rollback, scale, patch, PR + approval gate
 ├── observability/         # OTel collector config, Grafana dashboards, CLI replay tool
 ├── benchmarks/            # Chaos benchmark runner + report generator

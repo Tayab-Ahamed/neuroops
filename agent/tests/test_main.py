@@ -33,13 +33,15 @@ def test_investigate_endpoint_success():
     assert trace_response.status_code == 200
 
     trace_data = trace_response.json()
-    assert len(trace_data) == 6
+    assert len(trace_data) == 8
     assert trace_data[0]["agent"] == "supervisor_init"
     assert trace_data[1]["agent"] == "detective"
     assert trace_data[2]["agent"] == "topologist"
     assert trace_data[3]["agent"] == "historian"
     assert trace_data[4]["agent"] == "log_analyser"
-    assert trace_data[5]["agent"] == "supervisor_synthesize"
+    assert trace_data[5]["agent"] == "capacity_planner"
+    assert trace_data[6]["agent"] == "runbook_advisor"
+    assert trace_data[7]["agent"] == "supervisor_synthesize"
 
     # Retrieve single incident detail
     detail_response = client.get(f"/incidents/{incident_id}")
@@ -55,6 +57,30 @@ def test_get_incident_endpoint_not_found():
     response = client.get("/incidents/inc-missing")
     assert response.status_code == 404
     assert "not found" in response.json()["detail"]
+
+
+def test_replay_incident_endpoint():
+    alert_payload = {
+        "id": "alert-replay",
+        "service": "backend",
+        "severity": "P2",
+        "timestamp": 1716390000.0,
+        "metric_snapshot": {"cpu_utilization": 91.2},
+        "anomaly_score": -0.55,
+    }
+    created = client.post("/investigate", json=alert_payload)
+    assert created.status_code == 200
+    incident_id = created.json()["incident_id"]
+
+    replay = client.post(f"/incidents/{incident_id}/replay")
+    assert replay.status_code == 200
+    data = replay.json()
+    assert data["status"] == "ok"
+    assert data["step_count"] == 8
+    assert data["steps"][0]["agent"] == "supervisor_init"
+
+    missing = client.post("/incidents/inc-missing-replay/replay")
+    assert missing.status_code == 404
 
 
 def test_get_trace_endpoint_not_found():
@@ -165,3 +191,11 @@ def test_analytics_endpoints():
     res_data = response_res.json()
     assert "daily" in res_data
     assert len(res_data["daily"]) == 7
+
+
+def test_data_endpoints_require_api_key_when_configured(monkeypatch):
+    monkeypatch.setenv("NEUROOPS_API_KEY", "secret-key")
+    assert client.get("/incidents").status_code == 401
+    assert client.get("/incidents", headers={"X-API-Key": "wrong"}).status_code == 401
+    assert client.get("/incidents", headers={"X-API-Key": "secret-key"}).status_code == 200
+    assert client.get("/health").status_code == 200

@@ -5,6 +5,7 @@ from remediator.actions.open_github_pr import open_pr
 from remediator.actions.patch_configmap import patch_configmap
 from remediator.actions.restart_pod import restart_pod
 from remediator.actions.rollback_deploy import rollback_deployment
+from remediator.actions.rollout_restart import rollout_restart_deployment
 from remediator.actions.scale_replicas import scale_deployment
 
 # ==========================================
@@ -121,6 +122,41 @@ def test_restart_pod_exception():
 # ==========================================
 # 2. rollback_deployment Action Tests
 # ==========================================
+
+
+def test_rollout_restart_mock_mode():
+    with patch("remediator.actions.rollout_restart.k8s_configured", False):
+        res = rollout_restart_deployment("default", "backend")
+        assert res.success is True
+        assert "Mock: Restarted deployment" in res.action_taken
+
+
+def test_rollout_restart_success():
+    mock_apps = MagicMock()
+    mock_dep = MagicMock()
+    mock_apps.read_namespaced_deployment.return_value = mock_dep
+
+    mock_status_dep = MagicMock()
+    mock_status_dep.metadata.generation = 3
+    mock_status_dep.status.observed_generation = 3
+    mock_status_dep.spec.replicas = 2
+    mock_status_dep.status.updated_replicas = 2
+    mock_status_dep.status.ready_replicas = 2
+    mock_status_dep.status.available_replicas = 2
+    mock_apps.read_namespaced_deployment.side_effect = [mock_dep, mock_status_dep]
+
+    with (
+        patch("remediator.actions.rollout_restart.k8s_configured", True),
+        patch("kubernetes.client.AppsV1Api", return_value=mock_apps),
+        patch("time.sleep"),
+    ):
+        res = rollout_restart_deployment("default", "backend")
+        assert res.success is True
+        assert "rolling restart" in res.action_taken
+        assert mock_apps.patch_namespaced_deployment.called
+        body = mock_apps.patch_namespaced_deployment.call_args.kwargs["body"]
+        annotations = body["spec"]["template"]["metadata"]["annotations"]
+        assert "kubectl.kubernetes.io/restartedAt" in annotations
 
 
 def test_rollback_deployment_mock_mode():

@@ -1,12 +1,16 @@
+import hashlib
+import hmac
 import json
 import os
 import socket
+import time
 import urllib.parse
+import uuid
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, Literal
 
 import anyio
-from auth import verify_api_key
+from auth import validate_api_key, verify_api_key
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from kubernetes import client
 from kubernetes.client.exceptions import ApiException
@@ -21,8 +25,13 @@ from remediator.actions.open_github_pr import open_pr
 from remediator.actions.patch_configmap import patch_configmap
 from remediator.actions.restart_pod import restart_pod
 from remediator.actions.rollback_deploy import rollback_deployment
+from remediator.actions.rollout_restart import rollout_restart_deployment
 from remediator.actions.scale_replicas import scale_deployment
 from remediator.human_loop import prompt_human
+from remediator.policy import (
+    evaluate_policy,
+    get_policy_snapshot,
+)
 from remediator.store import RemediationStore
 from remediator.verifier import verify_resolution
 
@@ -74,6 +83,8 @@ except ImportError:
 actions_history: list[ActionResult] = []
 # Global registry of remediation execution timestamps per service for anti-flapping
 flapping_history: dict[str, list[float]] = {}
+# Server-side approval cache: incident_id -> decision record (also persisted in SQLite)
+approval_records: dict[str, dict[str, Any]] = {}
 remediation_store = RemediationStore()
 
 
@@ -102,6 +113,8 @@ class RemediationRequest(BaseModel):
     replicas: int | None = None
     patch: dict[str, Any] | None = None
     repo: str | None = None
+    dry_run: bool = False
+    # Deprecated: kept for request compatibility. The server never uses this flag to bypass approval.
     auto_approve: bool = False
 
 
@@ -115,6 +128,11 @@ class HealthResponse(BaseModel):
 class SlackInteractionResponse(BaseModel):
     status: str
     message: str
+
+
+class ApprovalDecisionRequest(BaseModel):
+    decision: Literal["approved", "rejected"]
+    source: str = "api"
 
 
 def internal_error(detail: str) -> HTTPException:
@@ -138,6 +156,101 @@ def is_known_action(action: str) -> bool:
         or "patch_configmap" in action_type
         or "open_pr" in action_type
         or "open_github_pr" in action_type
+    )
+
+
+def _approval_ttl_seconds() -> float:
+    raw = os.getenv("SLACK_APPROVAL_TTL_SECONDS", "1800")
+    try:
+        return max(1.0, float(raw))
+    except ValueError:
+        logger.warning("Invalid SLACK_APPROVAL_TTL_SECONDS value, using default", value=raw)
+        return 1800.0
+
+
+def action_requires_human_approval(request: RemediationRequest) -> bool:
+    """Compatibility helper backed by the server policy engine."""
+    return evaluate_policy(request).decision == "require_approval"
+
+
+def _get_approval(incident_id: str) -> dict[str, Any] | None:
+    # Always read from the shared database. Another remediator pod may have
+    # recorded or consumed the decision since this pod last looked.
+    record = remediation_store.get_approval(incident_id)
+    if record is not None:
+        approval_records[incident_id] = record
+    else:
+        approval_records.pop(incident_id, None)
+    if record and record.get("expires_at", 0.0) <= time.time():
+        _clear_approval(incident_id)
+        return None
+    return record
+
+
+def _set_approval(
+    incident_id: str,
+    action: str | None,
+    decision: str,
+    source: str | None,
+    payload: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    now = time.time()
+    record = _get_approval(incident_id) or {
+        "incident_id": incident_id,
+        "created_at": now,
+    }
+    if action is not None:
+        record["action"] = normalize_action(action)
+    if payload is not None:
+        record["payload"] = payload
+    record.update(
+        {
+            "status": decision,
+            "source": source,
+            "updated_at": now,
+            "expires_at": now + _approval_ttl_seconds(),
+        }
+    )
+    approval_records[incident_id] = record
+    remediation_store.save_approval(record)
+    return record
+
+
+def _clear_approval(incident_id: str) -> None:
+    approval_records.pop(incident_id, None)
+    remediation_store.delete_approval(incident_id)
+
+
+def _record_block(
+    request: RemediationRequest,
+    action: str,
+    message: str,
+    metadata: dict[str, Any],
+) -> ActionResult:
+    result = ActionResult(
+        success=False, action_taken=message, duration_seconds=0.0, metadata=metadata
+    )
+    actions_history.append(result)
+    remediation_store.record_action(
+        incident_id=request.incident_id,
+        service=extract_service_name(request.hypothesis, request.reasoning),
+        action_type=normalize_action(action),
+        success=False,
+        action_taken=message,
+        duration_seconds=0.0,
+        metadata=metadata,
+    )
+    return result
+
+
+def _record_approval_block(
+    request: RemediationRequest, action: str, status_value: str, message: str
+) -> ActionResult:
+    return _record_block(
+        request,
+        action,
+        message,
+        {"requires_human_approval": True, "approval_status": status_value},
     )
 
 
@@ -225,26 +338,26 @@ from remediator.chatops import send_slack_alert
     dependencies=[Depends(verify_api_key)],
 )
 @limiter.limit("10/minute")
-async def remediate(http_request: Request, request: RemediationRequest):
-    if not is_known_action(request.recommended_action):
+async def remediate(request: Request, payload: RemediationRequest):
+    if not is_known_action(payload.recommended_action):
         logger.warning(
             "Rejected remediation request with unknown action",
-            incident_id=request.incident_id,
-            action=request.recommended_action,
+            incident_id=payload.incident_id,
+            action=payload.recommended_action,
         )
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Unknown remediation action",
         )
     try:
-        return await _remediate_impl(request)
+        return await _remediate_impl(payload)
     except HTTPException:
         raise
     except Exception as exc:
         logger.error(
             "Unexpected error while processing remediation request",
-            incident_id=request.incident_id,
-            action=request.recommended_action,
+            incident_id=payload.incident_id,
+            action=payload.recommended_action,
             error=str(exc),
             exc_info=True,
         )
@@ -262,45 +375,121 @@ async def _remediate_impl(request: RemediationRequest) -> ActionResult:
         action=request.recommended_action,
     )
 
-    # Trigger ChatOps Alert (Slack notification / Fallback CLI logging)
-    send_slack_alert(
-        incident_id=request.incident_id,
-        hypothesis=request.hypothesis,
-        confidence=request.confidence,
-        action=request.recommended_action,
-        requires_human_approval=request.requires_human_approval,
-    )
+    # 1. Server-side policy and approval gate
+    execution_id = f"rem-{uuid.uuid4().hex[:12]}"
+    policy = evaluate_policy(request)
+    action_type = normalize_action(request.recommended_action)
+    approval_source = "policy:autonomous"
 
-    # 1. P2 Check / Human approval loop gate
-    if request.requires_human_approval and not request.auto_approve:
-        logger.info(
-            "Action requires human operator approval, invoking CLI loop",
+    if policy.decision == "deny":
+        logger.warning(
+            "Remediation denied by server policy",
             incident_id=request.incident_id,
+            action=request.recommended_action,
+            reason=policy.reason,
         )
-        # Note: prompt_human runs synchronously to wait for operator input (or timeout)
-        approved = prompt_human(request, request.recommended_action)
-        if not approved:
-            result = ActionResult(
-                success=False,
-                action_taken=f"Rejected: Action '{request.recommended_action}' rejected by human operator or timed out.",
-                duration_seconds=0.0,
-            )
-            actions_history.append(result)
-            remediation_store.record_action(
+        return _record_block(
+            request,
+            request.recommended_action,
+            f"Denied by policy: {policy.reason}",
+            {
+                "requires_human_approval": False,
+                "approval_status": "denied",
+                "policy_decision": policy.decision,
+                "policy_reason": policy.reason,
+                "execution_id": execution_id,
+            },
+        )
+
+    approval_required = policy.decision == "require_approval"
+    approval_pending_claim = False
+    request_payload = request.model_dump(mode="json")
+
+    if approval_required:
+        record = _get_approval(request.incident_id)
+        if record and record.get("action") and record["action"] != action_type:
+            record = None
+
+        if record and record.get("status") == "approved":
+            approval_source = record.get("source") or "server"
+            approval_pending_claim = True
+            logger.info(
+                "Server-side approval found, allowing remediation",
                 incident_id=request.incident_id,
-                service=extract_service_name(request.hypothesis, request.reasoning),
-                action_type=request.recommended_action.lower(),
-                success=result.success,
-                action_taken=result.action_taken,
-                duration_seconds=result.duration_seconds,
-                metadata={"requires_human_approval": True, "auto_approve": False, "rejected": True},
+                approval_source=approval_source,
+            )
+        elif record and record.get("status") == "rejected":
+            result = _record_approval_block(
+                request,
+                request.recommended_action,
+                "rejected",
+                f"Rejected: Action '{request.recommended_action}' rejected by human operator.",
             )
             return result
+        elif record and record.get("status") == "pending":
+            result = _record_approval_block(
+                request,
+                request.recommended_action,
+                "pending",
+                f"Pending approval: Action '{request.recommended_action}' for incident "
+                f"'{request.incident_id}' is awaiting approval.",
+            )
+            return result
+        else:
+            # Create pending state before notifying so Slack callbacks can match the incident.
+            _set_approval(
+                request.incident_id,
+                request.recommended_action,
+                "pending",
+                None,
+                request_payload,
+            )
+            send_slack_alert(
+                incident_id=request.incident_id,
+                hypothesis=request.hypothesis,
+                confidence=request.confidence,
+                action=request.recommended_action,
+                requires_human_approval=True,
+            )
+            logger.info(
+                "Action requires human operator approval, invoking CLI loop",
+                incident_id=request.incident_id,
+            )
+            # Run the blocking CLI prompt in a worker thread so Slack callbacks can arrive.
+            approved = await anyio.to_thread.run_sync(
+                prompt_human, request, request.recommended_action
+            )
+            if approved:
+                _set_approval(
+                    request.incident_id,
+                    request.recommended_action,
+                    "approved",
+                    "cli",
+                    request_payload,
+                )
+                approval_source = "cli"
+            else:
+                result = _record_approval_block(
+                    request,
+                    request.recommended_action,
+                    "pending",
+                    f"Rejected: Action '{request.recommended_action}' rejected by human operator "
+                    "or timed out. Slack approval is pending for this incident.",
+                )
+                return result
+    else:
+        # Trigger ChatOps Alert (Slack notification / Fallback CLI logging)
+        send_slack_alert(
+            incident_id=request.incident_id,
+            hypothesis=request.hypothesis,
+            confidence=request.confidence,
+            action=request.recommended_action,
+            requires_human_approval=False,
+        )
 
     # 2. Extract service and configurations
     service = extract_service_name(request.hypothesis, request.reasoning)
     namespace = request.namespace or "neuroops-demo"
-    action_type = request.recommended_action.lower()
 
     logger.info(
         "Parsed remediation target details",
@@ -310,8 +499,6 @@ async def _remediate_impl(request: RemediationRequest) -> ActionResult:
     )
 
     # --- Anti-Flapping Filter Gate ---
-    import time
-
     now = time.time()
     if service not in flapping_history:
         flapping_history[service] = remediation_store.recent_success_timestamps(
@@ -343,8 +530,12 @@ async def _remediate_impl(request: RemediationRequest) -> ActionResult:
             action_taken=result.action_taken,
             duration_seconds=result.duration_seconds,
             metadata={
-                "requires_human_approval": request.requires_human_approval,
+                "requires_human_approval": approval_required,
+                "approval_source": approval_source,
                 "blocked_by": "flapping_lockout",
+                "policy_decision": policy.decision,
+                "policy_reason": policy.reason,
+                "execution_id": execution_id,
             },
         )
 
@@ -355,8 +546,36 @@ async def _remediate_impl(request: RemediationRequest) -> ActionResult:
 
         return result
 
-    # Dry-Run mode validation
-    dry_run = os.getenv("DRY_RUN", "false").lower() == "true"
+    # Claim the human approval atomically before any execution. This prevents
+    # concurrent retries (on this pod or another pod sharing the database) from
+    # executing the same approved remediation twice.
+    if approval_pending_claim:
+        claimed = remediation_store.consume_approval(request.incident_id, action_type)
+        approval_records.pop(request.incident_id, None)
+        if claimed is None:
+            logger.warning(
+                "Approval was already consumed or expired before execution",
+                incident_id=request.incident_id,
+                action_type=action_type,
+            )
+            return _record_block(
+                request,
+                request.recommended_action,
+                f"Rejected: Approval for incident '{request.incident_id}' was already "
+                "used by another request or has expired.",
+                {
+                    "requires_human_approval": True,
+                    "approval_status": "consumed",
+                    "blocked_by": "approval_already_consumed",
+                    "policy_decision": policy.decision,
+                    "policy_reason": policy.reason,
+                    "execution_id": execution_id,
+                },
+            )
+        approval_source = claimed.get("source") or approval_source
+
+    # Dry-Run mode validation (request flag or global environment switch)
+    dry_run = request.dry_run or os.getenv("DRY_RUN", "false").lower() == "true"
     if dry_run:
         logger.info(
             "Dry-Run mode active. Skipping live cluster operations.",
@@ -379,6 +598,16 @@ async def _remediate_impl(request: RemediationRequest) -> ActionResult:
         # Log execution in flapping history
         flapping_history[service].append(time.time())
 
+        dry_run_metadata = {
+            "dry_run": True,
+            "requires_human_approval": approval_required,
+            "approval_source": approval_source,
+            "policy_decision": policy.decision,
+            "policy_reason": policy.reason,
+            "execution_id": execution_id,
+        }
+        result.metadata = {**(result.metadata or {}), **dry_run_metadata}
+
         # Generate Post-Mortem Report
         from remediator.postmortem import generate_postmortem
 
@@ -392,14 +621,20 @@ async def _remediate_impl(request: RemediationRequest) -> ActionResult:
             success=result.success,
             action_taken=result.action_taken,
             duration_seconds=result.duration_seconds,
-            metadata={"dry_run": True, "requires_human_approval": request.requires_human_approval},
+            metadata=dry_run_metadata,
         )
         return result
 
     result = None
 
     # 3. Decision Tree Router
-    if "restart" in action_type:
+    if "rollout" in action_type and "restart" in action_type:
+        deployment_name = request.deployment_name or service
+        result = rollout_restart_deployment(
+            namespace=namespace, deployment_name=deployment_name
+        )
+
+    elif "restart" in action_type:
         pod_name = request.pod_name
         # If pod name is not supplied, locate it in the cluster using labels
         if not pod_name:
@@ -491,6 +726,17 @@ async def _remediate_impl(request: RemediationRequest) -> ActionResult:
         if _prom_enabled:
             REMEDIATION_FAILURE.labels(reason="action_failed").inc()
 
+    execution_metadata = {
+        "requires_human_approval": approval_required,
+        "approval_source": approval_source,
+        "namespace": namespace,
+        "policy_decision": policy.decision,
+        "policy_reason": policy.reason,
+        "execution_id": execution_id,
+        "dry_run": dry_run,
+    }
+    result.metadata = {**(result.metadata or {}), **execution_metadata}
+
     # Generate Post-Mortem RCA Report
     from remediator.postmortem import generate_postmortem
 
@@ -505,11 +751,7 @@ async def _remediate_impl(request: RemediationRequest) -> ActionResult:
         success=result.success,
         action_taken=result.action_taken,
         duration_seconds=result.duration_seconds,
-        metadata={
-            "requires_human_approval": request.requires_human_approval,
-            "auto_approve": request.auto_approve,
-            "namespace": namespace,
-        },
+        metadata=execution_metadata,
     )
     logger.info(
         "Remediation execution completed", success=result.success, action_taken=result.action_taken
@@ -550,6 +792,7 @@ async def prometheus_metrics():
     response_model=list[ActionResult],
     response_model_exclude_none=True,
     status_code=status.HTTP_200_OK,
+    dependencies=[Depends(verify_api_key)],
 )
 async def get_actions(
     limit: int = Query(default=50, ge=1, le=1000),
@@ -580,17 +823,79 @@ async def get_actions(
         raise internal_error("Failed to return remediation actions")
 
 
+@app.get("/policy", dependencies=[Depends(verify_api_key)])
+async def get_policy():
+    """Returns the effective server-side remediation policy."""
+    return get_policy_snapshot()
+
+
+@app.get("/approvals", dependencies=[Depends(verify_api_key)])
+async def list_approvals(
+    limit: int = Query(default=100, ge=1, le=500),
+    status_filter: str | None = Query(default=None, alias="status"),
+):
+    """Lists approval records that have not expired, including request evidence."""
+    now = time.time()
+    approvals: list[dict[str, Any]] = []
+    for record in remediation_store.list_approvals(limit=limit):
+        if record.get("expires_at", 0.0) <= now:
+            _clear_approval(record["incident_id"])
+            continue
+        if status_filter and record.get("status") != status_filter:
+            continue
+        approval_records[record["incident_id"]] = record
+        approvals.append(record)
+    return approvals
+
+
+@app.post("/approvals/{incident_id}", dependencies=[Depends(verify_api_key)])
+async def decide_approval(incident_id: str, payload: ApprovalDecisionRequest):
+    """Records an approve/reject decision for a pending remediation from the API."""
+    record = _get_approval(incident_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Approval record not found or expired")
+    updated = _set_approval(incident_id, None, payload.decision, payload.source)
+    logger.info(
+        "Recorded API approval decision",
+        incident_id=incident_id,
+        decision=payload.decision,
+        source=payload.source,
+    )
+    return updated
+
+
 @app.post(
     "/slack/interactions",
     response_model=SlackInteractionResponse,
     status_code=status.HTTP_200_OK,
 )
 async def slack_interactions(request: Request):
-    """Receives interactive button clicks from Slack approval notifications."""
+    """Records a server-side approval decision from a Slack button callback."""
     try:
         body = await request.body()
-        body_str = body.decode("utf-8")
 
+        signing_secret = os.getenv("SLACK_SIGNING_SECRET", "")
+        if signing_secret:
+            timestamp = request.headers.get("X-Slack-Request-Timestamp", "")
+            signature = request.headers.get("X-Slack-Signature", "")
+            try:
+                if abs(time.time() - int(timestamp)) > 300:
+                    raise HTTPException(status_code=401, detail="Stale Slack request timestamp")
+            except ValueError:
+                raise HTTPException(status_code=401, detail="Invalid Slack request timestamp")
+            base = b"v0:" + timestamp.encode("utf-8") + b":" + body
+            expected = (
+                "v0="
+                + hmac.new(signing_secret.encode("utf-8"), base, hashlib.sha256).hexdigest()
+            )
+            if not hmac.compare_digest(signature.encode("utf-8"), expected.encode("utf-8")):
+                raise HTTPException(status_code=401, detail="Invalid Slack request signature")
+        else:
+            # Local/API-key mode. In production, configure SLACK_SIGNING_SECRET so Slack
+            # callbacks can be verified without sharing the service API key.
+            validate_api_key(request.headers.get("X-API-Key"))
+
+        body_str = body.decode("utf-8")
         parsed = urllib.parse.parse_qs(body_str)
         payload_list = parsed.get("payload")
         if not payload_list:
@@ -598,24 +903,39 @@ async def slack_interactions(request: Request):
 
         payload = payload_list[0]
         data = json.loads(payload)
-        actions = data.get("actions", [])
-        if not actions:
+        actions = data.get("actions", []) if isinstance(data, dict) else []
+        if not actions or not isinstance(actions[0], dict):
             return {"status": "error", "message": "No actions found"}
 
         action_val = actions[0].get("value")  # "approved" or "rejected"
         block_id = actions[0].get("block_id", "")  # "approval_{incident_id}"
         incident_id = (
-            block_id.replace("approval_", "") if block_id.startswith("approval_") else "unknown"
+            block_id[len("approval_") :]
+            if isinstance(block_id, str) and block_id.startswith("approval_")
+            else ""
         )
 
+        if action_val not in ("approved", "rejected"):
+            raise HTTPException(status_code=400, detail="Unknown Slack approval action")
+        if not incident_id:
+            raise HTTPException(status_code=400, detail="Missing incident ID in Slack payload")
+
+        existing = _get_approval(incident_id)
+        existing_action = existing.get("action") if existing else None
+        _set_approval(incident_id, existing_action, action_val, "slack")
+
         logger.info(
-            "Received Slack interaction callback", incident_id=incident_id, action_value=action_val
+            "Recorded Slack approval decision",
+            incident_id=incident_id,
+            action_value=action_val,
         )
 
         return {
             "status": "ok",
-            "message": f"Remediation {action_val} parsed for incident {incident_id}",
+            "message": f"Remediation {action_val} recorded for incident {incident_id}",
         }
+    except HTTPException:
+        raise
     except (UnicodeDecodeError, json.JSONDecodeError) as e:
         logger.warning("Failed to parse Slack interaction payload", error=str(e))
         raise HTTPException(status_code=400, detail="Invalid interaction payload")

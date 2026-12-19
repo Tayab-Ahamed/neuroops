@@ -1,10 +1,10 @@
 import time
 
 from kubernetes import client
-from kubernetes.client.exceptions import ApiException
 
 from remediator.actions import (
     ActionResult,
+    error_details,
     get_action_timeout_seconds,
     is_not_found,
     k8s_configured,
@@ -71,13 +71,14 @@ def scale_deployment(namespace: str, deployment_name: str, replicas: int) -> Act
         # 1. Check current replicas to check for early exit/idempotency
         try:
             dep = apps_v1.read_namespaced_deployment(name=deployment_name, namespace=namespace)
-        except (ApiException, Exception) as exc:
+        except Exception as exc:
+            status_code, _ = error_details(exc)
             if is_not_found(exc):
                 logger.warning(
                     "Scale skipped because target deployment was not found",
                     namespace=namespace,
                     deployment=deployment_name,
-                    status=exc.status,
+                    status=status_code,
                 )
                 return skipped_not_found(start_time)
             raise
@@ -86,14 +87,9 @@ def scale_deployment(namespace: str, deployment_name: str, replicas: int) -> Act
 
         if current_desired == replicas:
             logger.info(
-                "Deployment is already scaled to target replicas",
+                "Deployment is already at target replicas; verifying readiness",
                 deployment=deployment_name,
                 replicas=replicas,
-            )
-            return ActionResult(
-                success=True,
-                action_taken="no-op — already at target replicas",
-                duration_seconds=time.time() - start_time,
             )
         else:
             # 2. Patch the replica count directly on the Deployment.
@@ -116,7 +112,10 @@ def scale_deployment(namespace: str, deployment_name: str, replicas: int) -> Act
         timeout = get_action_timeout_seconds()
         scale_complete = False
 
-        while time.time() - start_time < timeout:
+        while True:
+            now = time.time()
+            if now - start_time >= timeout:
+                break
             time.sleep(2)
             try:
                 updated_dep = apps_v1.read_namespaced_deployment(
@@ -139,16 +138,17 @@ def scale_deployment(namespace: str, deployment_name: str, replicas: int) -> Act
                     if ready_replicas == replicas and updated_replicas == replicas:
                         scale_complete = True
                         break
-            except (ApiException, Exception) as exc:
+            except Exception as exc:
+                status_code, reason = error_details(exc)
                 logger.warning(
                     "Error checking deployment replica scaling status",
                     namespace=namespace,
                     deployment=deployment_name,
-                    status=exc.status,
-                    reason=exc.reason,
+                    status=status_code,
+                    reason=reason,
                 )
 
-        duration = time.time() - start_time
+        duration = now - start_time
         if scale_complete:
             logger.info(
                 "Scaling completed successfully",
@@ -168,22 +168,23 @@ def scale_deployment(namespace: str, deployment_name: str, replicas: int) -> Act
                 replicas=replicas,
                 duration=duration,
             )
-            return timeout_result(start_time)
+            return timeout_result(start_time, duration)
 
-    except (ApiException, Exception) as exc:
+    except Exception as exc:
         duration = time.time() - start_time
+        status_code, reason = error_details(exc)
         logger.error(
             "Failed to scale deployment",
             namespace=namespace,
             deployment=deployment_name,
-            status=exc.status,
-            reason=exc.reason,
+            status=status_code,
+            reason=reason,
         )
         return ActionResult(
             success=False,
             action_taken=(
                 f"Failed to scale deployment '{deployment_name}' in namespace "
-                f"'{namespace}': {exc.reason}"
+                f"'{namespace}': {reason}"
             ),
             duration_seconds=duration,
         )

@@ -1,10 +1,11 @@
 import time
+from datetime import datetime
 
 from kubernetes import client
-from kubernetes.client.exceptions import ApiException
 
 from remediator.actions import (
     ActionResult,
+    error_details,
     get_action_timeout_seconds,
     is_not_found,
     k8s_configured,
@@ -39,42 +40,38 @@ def restart_pod(namespace: str, pod_name: str) -> ActionResult:
         v1 = client.CoreV1Api()
 
         # 1. Read pod to verify existence and get labels for recreation tracking.
+        pod = None
+        label_selector = ""
         try:
             pod = v1.read_namespaced_pod(name=pod_name, namespace=namespace)
             labels = pod.metadata.labels or {}
             label_selector = ",".join([f"{k}={v}" for k, v in labels.items()])
             logger.info("Retrieved pod labels for tracking", pod_name=pod_name, labels=labels)
-        except (ApiException, Exception) as exc:
+        except Exception as exc:
+            status_code, reason = error_details(exc)
             if is_not_found(exc):
                 logger.warning(
                     "Pod restart skipped because target pod was not found",
                     namespace=namespace,
                     pod_name=pod_name,
-                    status=exc.status,
+                    status=status_code,
                 )
                 return skipped_not_found(start_time)
-            duration = time.time() - start_time
-            logger.error(
-                "Failed to read pod before restart",
+            logger.warning(
+                "Failed to read pod metadata; continuing with pod name fallback",
                 namespace=namespace,
                 pod_name=pod_name,
-                status=exc.status,
-                reason=exc.reason,
-            )
-            return ActionResult(
-                success=False,
-                action_taken=(
-                    f"Failed to restart pod '{pod_name}' in namespace '{namespace}': "
-                    f"{exc.reason}"
-                ),
-                duration_seconds=duration,
+                status=status_code,
+                reason=reason,
             )
 
         if not label_selector:
             app_name = pod_name.split("-")[0]
             label_selector = f"app={app_name}"
 
-        terminating = pod.metadata.deletion_timestamp is not None
+        terminating = pod is not None and isinstance(
+            getattr(pod.metadata, "deletion_timestamp", None), datetime
+        )
 
         # 2. Delete the pod unless Kubernetes is already terminating it.
         if terminating:
@@ -87,13 +84,14 @@ def restart_pod(namespace: str, pod_name: str) -> ActionResult:
             logger.info("Deleting namespaced pod", namespace=namespace, pod_name=pod_name)
             try:
                 v1.delete_namespaced_pod(name=pod_name, namespace=namespace)
-            except (ApiException, Exception) as exc:
+            except Exception as exc:
+                status_code, reason = error_details(exc)
                 if is_not_found(exc):
                     logger.warning(
                         "Pod disappeared before delete; waiting for replacement readiness",
                         namespace=namespace,
                         pod_name=pod_name,
-                        status=exc.status,
+                        status=status_code,
                     )
                 else:
                     duration = time.time() - start_time
@@ -101,14 +99,14 @@ def restart_pod(namespace: str, pod_name: str) -> ActionResult:
                         "Failed deleting pod",
                         namespace=namespace,
                         pod_name=pod_name,
-                        status=exc.status,
-                        reason=exc.reason,
+                        status=status_code,
+                        reason=reason,
                     )
                     return ActionResult(
                         success=False,
                         action_taken=(
                             f"Failed to restart pod '{pod_name}' in namespace "
-                            f"'{namespace}': {exc.reason}"
+                            f"'{namespace}': {reason}"
                         ),
                         duration_seconds=duration,
                     )
@@ -117,7 +115,10 @@ def restart_pod(namespace: str, pod_name: str) -> ActionResult:
         timeout = get_action_timeout_seconds()
         recreated_and_ready = False
 
-        while time.time() - start_time < timeout:
+        while True:
+            now = time.time()
+            if now - start_time >= timeout:
+                break
             time.sleep(2)
             try:
                 pods_list = v1.list_namespaced_pod(
@@ -153,16 +154,17 @@ def restart_pod(namespace: str, pod_name: str) -> ActionResult:
                 if all_ready and (found_new or len(pods_list.items) > 0):
                     recreated_and_ready = True
                     break
-            except (ApiException, Exception) as exc:
+            except Exception as exc:
+                status_code, reason = error_details(exc)
                 logger.warning(
                     "Error listing pods during recreation check",
                     namespace=namespace,
                     pod_name=pod_name,
-                    status=exc.status,
-                    reason=exc.reason,
+                    status=status_code,
+                    reason=reason,
                 )
 
-        duration = time.time() - start_time
+        duration = now - start_time
         if recreated_and_ready:
             logger.info("Pod restart completed successfully", pod_name=pod_name, duration=duration)
             return ActionResult(
@@ -172,21 +174,22 @@ def restart_pod(namespace: str, pod_name: str) -> ActionResult:
             )
         else:
             logger.error("Pod restart verification timed out", pod_name=pod_name, duration=duration)
-            return timeout_result(start_time)
+            return timeout_result(start_time, duration)
 
-    except (ApiException, Exception) as exc:
+    except Exception as exc:
         duration = time.time() - start_time
+        status_code, reason = error_details(exc)
         logger.error(
             "Failed to execute restart_pod",
             namespace=namespace,
             pod_name=pod_name,
-            status=exc.status,
-            reason=exc.reason,
+            status=status_code,
+            reason=reason,
         )
         return ActionResult(
             success=False,
             action_taken=(
-                f"Failed to restart pod '{pod_name}' in namespace '{namespace}': {exc.reason}"
+                f"Failed to restart pod '{pod_name}' in namespace '{namespace}': {reason}"
             ),
             duration_seconds=duration,
         )

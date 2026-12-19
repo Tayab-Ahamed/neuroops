@@ -12,6 +12,11 @@ const API = {
 };
 const REFRESH_MS = 5000;   // polling interval for health/analytics (not incidents)
 const SSE_URL    = `${API.agent}/stream/incidents`;
+const API_KEY    = window.NEUROOPS_API_KEY || localStorage.getItem('neuroops_api_key') || '';
+
+function authHeaders() {
+  return API_KEY ? { 'X-API-Key': API_KEY } : {};
+}
 
 // ── State ─────────────────────────────────────────────────────
 let state = {
@@ -280,7 +285,7 @@ async function apiFetch(url, timeout = 4000) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), timeout);
   try {
-    const res = await fetch(url, { signal: ctrl.signal });
+    const res = await fetch(url, { signal: ctrl.signal, headers: authHeaders() });
     clearTimeout(t);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return await res.json();
@@ -1924,7 +1929,7 @@ function renderAutopsyRemediationLog(inc) {
     replaySnippet.style.display = 'none';
     replayBtn.onclick = async () => {
       try {
-        const res = await fetch(`${API.agent}/incidents/${inc.incident_id}/replay`, { method: 'POST' });
+        const res = await fetch(`${API.agent}/incidents/${inc.incident_id}/replay`, { method: 'POST', headers: authHeaders() });
         if (res.ok) {
           showToast('Replay triggered successfully', 'success');
         } else {
@@ -2022,6 +2027,11 @@ function initSSE() {
     state.sseSource = null;
   }
 
+  if (API_KEY) {
+    startAuthenticatedSSE();
+    return;
+  }
+
   try {
     const es = new EventSource(SSE_URL);
     state.sseSource = es;
@@ -2061,6 +2071,54 @@ function initSSE() {
     state.sseActive = false;
     setSseStatus(false);
     activatePollFallback();
+  }
+}
+
+async function startAuthenticatedSSE() {
+  const controller = new AbortController();
+  const sourceHandle = { close: () => controller.abort() };
+  state.sseSource = sourceHandle;
+  try {
+    const res = await fetch(SSE_URL, { headers: authHeaders(), signal: controller.signal });
+    if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+    state.sseActive = true;
+    setSseStatus(true);
+    if (state.pollFallbackId !== null) {
+      clearInterval(state.pollFallbackId);
+      state.pollFallbackId = null;
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let splitAt;
+      while ((splitAt = buffer.indexOf('\n\n')) >= 0) {
+        const chunk = buffer.slice(0, splitAt);
+        buffer = buffer.slice(splitAt + 2);
+        for (const line of chunk.split('\n')) {
+          if (!line.startsWith('data: ')) continue;
+          try {
+            const inc = JSON.parse(line.slice(6));
+            if (inc && inc.incident_id) prependIncident(inc);
+          } catch (e) {
+            console.warn('[SSE] Failed to parse incident JSON', e);
+          }
+        }
+      }
+    }
+  } catch (e) {
+    if (e && e.name === 'AbortError') return;
+    console.warn('[SSE] Authenticated stream failed, using poll fallback:', e);
+  } finally {
+    if (state.sseSource === sourceHandle) {
+      state.sseActive = false;
+      state.sseSource = null;
+      setSseStatus(false);
+      activatePollFallback();
+    }
   }
 }
 

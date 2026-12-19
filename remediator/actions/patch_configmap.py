@@ -1,9 +1,15 @@
 import time
 
 from kubernetes import client
-from kubernetes.client.exceptions import ApiException
 
-from remediator.actions import ActionResult, is_not_found, k8s_configured, logger, skipped_not_found
+from remediator.actions import (
+    ActionResult,
+    error_details,
+    is_not_found,
+    k8s_configured,
+    logger,
+    skipped_not_found,
+)
 
 
 def patch_configmap(namespace: str, name: str, patch: dict) -> ActionResult:
@@ -33,13 +39,14 @@ def patch_configmap(namespace: str, name: str, patch: dict) -> ActionResult:
 
         try:
             v1.read_namespaced_config_map(name=name, namespace=namespace)
-        except (ApiException, Exception) as exc:
+        except Exception as exc:
+            status_code, _ = error_details(exc)
             if is_not_found(exc):
                 logger.warning(
                     "ConfigMap patch skipped because target ConfigMap was not found",
                     namespace=namespace,
                     name=name,
-                    status=exc.status,
+                    status=status_code,
                 )
                 return skipped_not_found(start_time)
             raise
@@ -56,19 +63,20 @@ def patch_configmap(namespace: str, name: str, patch: dict) -> ActionResult:
             duration_seconds=duration,
         )
 
-    except (ApiException, Exception) as exc:
+    except Exception as exc:
         duration = time.time() - start_time
+        status_code, reason = error_details(exc)
         logger.error(
             "Failed to patch ConfigMap",
             namespace=namespace,
             name=name,
-            status=exc.status,
-            reason=exc.reason,
+            status=status_code,
+            reason=reason,
         )
         return ActionResult(
             success=False,
             action_taken=(
-                f"Failed to patch ConfigMap '{name}' in namespace '{namespace}': {exc.reason}"
+                f"Failed to patch ConfigMap '{name}' in namespace '{namespace}': {reason}"
             ),
             duration_seconds=duration,
         )

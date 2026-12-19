@@ -134,7 +134,7 @@ class PrometheusScraper:
                 error=str(exc),
                 exc_info=True,
             )
-            raise
+            return []
 
     def scrape_metrics(self) -> list[MetricWindow]:
         """Scrapes all Golden Signals from Prometheus and builds MetricWindow objects."""

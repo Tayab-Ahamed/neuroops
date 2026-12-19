@@ -14,6 +14,7 @@ from graph import graph
 from incident_store import IncidentStore
 from memory import IncidentMemory, extract_metric_vector
 from pydantic import BaseModel
+from runbooks import get_runbook, list_runbooks
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
@@ -121,6 +122,12 @@ class RootCauseHypothesis(BaseModel):
     remediation_result: dict[str, Any] | None = None
 
 
+class FeedbackRequest(BaseModel):
+    diagnosis_correct: bool
+    actual_root_cause: str | None = None
+    notes: str | None = None
+
+
 @app.post("/investigate", response_model=RootCauseHypothesis, dependencies=[Depends(verify_api_key)])
 @limiter.limit("10/minute")
 async def investigate(request: Request, alert: Alert, execute_remediation: bool = False):
@@ -145,6 +152,8 @@ async def investigate(request: Request, alert: Alert, execute_remediation: bool 
         "topologist_findings": None,
         "historian_findings": None,
         "log_findings": None,
+        "capacity_findings": None,
+        "runbook_findings": None,
         "hypothesis": None,
         "confidence": None,
         "recommended_action": None,
@@ -206,6 +215,18 @@ async def investigate(request: Request, alert: Alert, execute_remediation: bool 
             },
             {
                 "step": 6,
+                "agent": "capacity_planner",
+                "findings": final_state.get("capacity_findings"),
+                "action": "Estimated resource pressure and scaling headroom from the alert snapshot.",
+            },
+            {
+                "step": 7,
+                "agent": "runbook_advisor",
+                "findings": final_state.get("runbook_findings"),
+                "action": "Matched incident evidence to a response runbook.",
+            },
+            {
+                "step": 8,
                 "agent": "supervisor_synthesize",
                 "action": "Fused multiple diagnostic findings into root cause hypothesis.",
                 "hypothesis": hypothesis,
@@ -322,12 +343,20 @@ async def prometheus_metrics():
     )
 
 
-@app.get("/incidents", response_model=list[dict[str, Any]])
+@app.get(
+    "/incidents",
+    response_model=list[dict[str, Any]],
+    dependencies=[Depends(verify_api_key)],
+)
 async def list_incidents(limit: int = 100):
     return incident_store.list_incidents(limit=limit)
 
 
-@app.get("/incidents/{incident_id}", response_model=dict[str, Any])
+@app.get(
+    "/incidents/{incident_id}",
+    response_model=dict[str, Any],
+    dependencies=[Depends(verify_api_key)],
+)
 async def get_incident(incident_id: str):
     """Returns the full details of a single incident, including its trace and metric snapshot."""
     logger.info("Requesting incident detail", incident_id=incident_id)
@@ -337,7 +366,11 @@ async def get_incident(incident_id: str):
     return inc
 
 
-@app.get("/incidents/{incident_id}/trace", response_model=list[dict[str, Any]])
+@app.get(
+    "/incidents/{incident_id}/trace",
+    response_model=list[dict[str, Any]],
+    dependencies=[Depends(verify_api_key)],
+)
 async def get_incident_trace(incident_id: str):
     """Returns a step-by-step audit replay of the agent's reasoning steps for a given incident."""
     logger.info("Requesting incident trace", incident_id=incident_id)
@@ -350,7 +383,27 @@ async def get_incident_trace(incident_id: str):
     return persisted_trace
 
 
-@app.get("/incidents/{incident_id}/similar")
+@app.post(
+    "/incidents/{incident_id}/replay",
+    dependencies=[Depends(verify_api_key)],
+)
+async def replay_incident(incident_id: str):
+    """Returns the persisted reasoning trace for interactive replay."""
+    logger.info("Replaying incident trace", incident_id=incident_id)
+    trace = incident_traces.get(incident_id)
+    if trace is None:
+        trace = incident_store.get_trace(incident_id)
+    if trace is None:
+        raise HTTPException(status_code=404, detail=f"Incident trace for {incident_id} not found.")
+    return {
+        "status": "ok",
+        "incident_id": incident_id,
+        "steps": trace,
+        "step_count": len(trace),
+    }
+
+
+@app.get("/incidents/{incident_id}/similar", dependencies=[Depends(verify_api_key)])
 async def get_similar_incidents(incident_id: str, top_k: int = 3):
     """
     Finds the top-k most similar past incidents using cosine similarity on metric snapshot vectors.
@@ -394,7 +447,7 @@ async def get_similar_incidents(incident_id: str, top_k: int = 3):
 # ── Analytics Endpoints ────────────────────────────────────────────────────────
 
 
-@app.get("/analytics/mttr")
+@app.get("/analytics/mttr", dependencies=[Depends(verify_api_key)])
 async def analytics_mttr():
     """
     Returns live benchmark MTTR metrics grouped by scenario, with speedup comparison.
@@ -402,7 +455,7 @@ async def analytics_mttr():
     return incident_store.get_mttr_analytics()
 
 
-@app.get("/analytics/sla")
+@app.get("/analytics/sla", dependencies=[Depends(verify_api_key)])
 async def analytics_sla(threshold_seconds: float = 300.0):
     """
     Returns SLA breach statistics. Incidents exceeding `threshold_seconds` MTTR
@@ -411,7 +464,7 @@ async def analytics_sla(threshold_seconds: float = 300.0):
     return incident_store.get_sla_status(sla_threshold_seconds=threshold_seconds)
 
 
-@app.get("/analytics/cost")
+@app.get("/analytics/cost", dependencies=[Depends(verify_api_key)])
 async def analytics_cost():
     """
     Returns detailed LLM billing analysis including routing breakdowns and Sonnet savings.
@@ -419,7 +472,7 @@ async def analytics_cost():
     return incident_store.get_cost_analytics()
 
 
-@app.get("/analytics/resolution")
+@app.get("/analytics/resolution", dependencies=[Depends(verify_api_key)])
 async def analytics_resolution():
     """
     Returns autonomous resolution percentages over the last 7 calendar days.
@@ -427,10 +480,118 @@ async def analytics_resolution():
     return incident_store.get_resolution_analytics()
 
 
+@app.get("/analytics/slo", dependencies=[Depends(verify_api_key)])
+async def analytics_slo(
+    sla_threshold_seconds: float = 300.0,
+    slo_target: float = 0.99,
+):
+    """Returns availability, error-budget burn, and SLO status from resolved incidents."""
+    return incident_store.get_slo_report(
+        sla_threshold_seconds=sla_threshold_seconds,
+        error_budget_target=slo_target,
+    )
+
+
+@app.post(
+    "/incidents/{incident_id}/feedback",
+    dependencies=[Depends(verify_api_key)],
+)
+async def submit_incident_feedback(incident_id: str, payload: FeedbackRequest):
+    """Records operator feedback on diagnosis accuracy for an incident."""
+    if incident_store.get_incident(incident_id) is None:
+        raise HTTPException(status_code=404, detail=f"Incident {incident_id} not found.")
+    return incident_store.save_feedback(
+        incident_id=incident_id,
+        diagnosis_correct=payload.diagnosis_correct,
+        actual_root_cause=payload.actual_root_cause,
+        notes=payload.notes,
+    )
+
+
+@app.get("/analytics/feedback", dependencies=[Depends(verify_api_key)])
+async def analytics_feedback():
+    """Returns diagnosis accuracy from operator feedback."""
+    return incident_store.get_feedback_stats()
+
+
+@app.get("/runbooks", dependencies=[Depends(verify_api_key)])
+async def api_list_runbooks():
+    """Lists the built-in remediation runbook catalog."""
+    return list_runbooks()
+
+
+@app.get("/runbooks/{runbook_id}", dependencies=[Depends(verify_api_key)])
+async def api_get_runbook(runbook_id: str):
+    """Returns one runbook by id."""
+    runbook = get_runbook(runbook_id)
+    if runbook is None:
+        raise HTTPException(status_code=404, detail=f"Runbook {runbook_id} not found.")
+    return runbook
+
+
+@app.get(
+    "/incidents/{incident_id}/report",
+    dependencies=[Depends(verify_api_key)],
+)
+async def get_incident_report(incident_id: str):
+    """Exports a markdown incident report with trace and remediation details."""
+    incident = incident_store.get_incident(incident_id)
+    if incident is None:
+        raise HTTPException(status_code=404, detail=f"Incident {incident_id} not found.")
+    lines = [
+        f"# Incident Report: {incident_id}",
+        "",
+        f"- Service: {incident.get('service')}",
+        f"- Alert ID: {incident.get('alert_id')}",
+        f"- Confidence: {incident.get('confidence')}",
+        f"- Recommended action: {incident.get('recommended_action')}",
+        f"- Requires human approval: {incident.get('requires_human_approval')}",
+        f"- MTTR seconds: {incident.get('mttr_seconds')}",
+        f"- Model: {incident.get('model_used')}",
+        "",
+        "## Hypothesis",
+        "",
+        str(incident.get("hypothesis") or "Unknown failure mode"),
+        "",
+        "## Reasoning",
+        "",
+        str(incident.get("reasoning") or "No reasoning recorded."),
+        "",
+        "## Remediation Result",
+        "",
+        json.dumps(incident.get("remediation_result"), indent=2, default=str),
+        "",
+        "## Trace",
+        "",
+    ]
+    for step in incident.get("trace") or []:
+        agent = step.get("agent", "unknown")
+        action = step.get("action", "")
+        lines.append(f"### Step {step.get('step', '?')}: {agent}")
+        lines.append("")
+        lines.append(str(action))
+        if step.get("findings"):
+            lines.append("")
+            lines.append("```json")
+            lines.append(json.dumps(step["findings"], indent=2, default=str))
+            lines.append("```")
+        lines.append("")
+    feedback = incident_store.get_feedback(incident_id)
+    if feedback:
+        lines.extend([
+            "## Operator Feedback",
+            "",
+            f"- Diagnosis correct: {feedback['diagnosis_correct']}",
+            f"- Actual root cause: {feedback.get('actual_root_cause')}",
+            f"- Notes: {feedback.get('notes')}",
+        ])
+    return Response(content="\n".join(lines), media_type="text/markdown")
+
+
 # ── Server-Sent Events ─────────────────────────────────────────────────────────
 
 
-@app.get("/stream/incidents")
+@app.get("/stream/incidents", dependencies=[Depends(verify_api_key)])
 async def stream_incidents(request: Request):
     """
     SSE endpoint — streams new incidents to connected browser clients in real-time.

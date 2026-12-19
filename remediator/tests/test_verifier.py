@@ -70,6 +70,7 @@ def test_verify_resolution_non_200_and_error():
         mock_response_bad,
         Exception("connection timeout"),
         mock_response_ok,
+        mock_response_ok,
     ]
 
     with (

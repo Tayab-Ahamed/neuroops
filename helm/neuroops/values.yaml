@@ -81,6 +81,15 @@ remediator:
     limits:
       memory: "512Mi"
       cpu: "500m"
+  # Shared SQLite database for approvals and audit records across remediator pods.
+  # Use a ReadWriteMany volume so every replica sees the same approval state.
+  persistence:
+    enabled: true
+    existingClaim: ""
+    storageClassName: ""
+    accessModes:
+      - ReadWriteMany
+    size: 1Gi
   ingress:
     enabled: false
     className: ""
@@ -113,7 +122,13 @@ github:
 app:
   targetNamespace: "default"
   confidenceThreshold: "0.65"
+  autonomousConfidenceThreshold: "0.65"
   anomalyContamination: "0.05"
+  remediationProtectedNamespaces: "kube-system,kube-public,kube-node-lease"
+  remediationDeniedActions: ""
+  remediationMaxReplicas: "20"
+  slackApprovalTtlSeconds: "1800"
   slackWebhookUrl: ""
   slackApiToken: ""
   slackChannelId: ""
+  slackSigningSecret: ""

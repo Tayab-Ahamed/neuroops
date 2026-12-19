@@ -14,6 +14,7 @@ Usage:
         --agent-url http://localhost:8002 --remediator-url http://localhost:8003
 """
 
+import os
 import time
 from datetime import datetime
 from typing import Any
@@ -53,11 +54,16 @@ HEADER_ART = """\
 # ── Data Fetchers ──────────────────────────────────────────────────────────────
 
 
+def api_key_headers() -> dict[str, str]:
+    key = os.getenv("NEUROOPS_API_KEY", "")
+    return {"X-API-Key": key} if key else {}
+
+
 def safe_get(url: str, timeout: float = 3.0) -> Any | None:
     """HTTP GET with timeout, returns None on any error."""
     try:
         with httpx.Client(timeout=timeout) as client:
-            r = client.get(url)
+            r = client.get(url, headers=api_key_headers())
             r.raise_for_status()
             return r.json()
     except Exception:

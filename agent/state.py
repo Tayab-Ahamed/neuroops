@@ -19,6 +19,8 @@ class AgentState(TypedDict):
     topologist_findings: dict[str, Any] | None
     historian_findings: dict[str, Any] | None
     log_findings: dict[str, Any] | None
+    capacity_findings: dict[str, Any] | None
+    runbook_findings: dict[str, Any] | None
     hypothesis: str | None
     confidence: float | None
     recommended_action: str | None

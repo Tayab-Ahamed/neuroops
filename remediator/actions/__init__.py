@@ -3,11 +3,9 @@ import time
 from typing import Any
 
 import structlog
-from github import Github, GithubException
+from github import Github
 from kubernetes import client as k8s_client
 from kubernetes import config as k8s_config
-from kubernetes.client.exceptions import ApiException
-from kubernetes.config.config_exception import ConfigException
 from pydantic import BaseModel
 
 logger = structlog.get_logger()
@@ -34,8 +32,15 @@ def get_action_timeout_seconds() -> float:
         return 90.0
 
 
-def is_not_found(exc: ApiException) -> bool:
-    return exc.status == 404
+def error_details(exc: Exception) -> tuple[Any, str]:
+    """Return (status, reason) for Kubernetes API errors and plain exceptions."""
+    status_code = getattr(exc, "status", None)
+    reason = getattr(exc, "reason", None) or str(exc) or exc.__class__.__name__
+    return status_code, str(reason)
+
+
+def is_not_found(exc: Exception) -> bool:
+    return getattr(exc, "status", None) == 404
 
 
 def skipped_not_found(start_time: float) -> ActionResult:
@@ -46,11 +51,11 @@ def skipped_not_found(start_time: float) -> ActionResult:
     )
 
 
-def timeout_result(start_time: float) -> ActionResult:
+def timeout_result(start_time: float, duration: float | None = None) -> ActionResult:
     return ActionResult(
         success=False,
         action_taken="verification timed out",
-        duration_seconds=time.time() - start_time,
+        duration_seconds=duration if duration is not None else time.time() - start_time,
     )
 
 
@@ -86,7 +91,7 @@ try:
         k8s_config.load_incluster_config()
         k8s_configured = True
         logger.info("remediator: Loaded in-cluster Kubernetes configuration")
-    except ConfigException as exc:
+    except Exception as exc:
         logger.warning(
             "remediator: In-cluster Kubernetes configuration unavailable",
             error=str(exc),

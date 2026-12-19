@@ -178,8 +178,12 @@ async def validate_startup_config() -> None:
     logger.info("Resolved detector startup configuration", **config)
 
     if not config["PROMETHEUS_URL"]:
-        logger.error("Missing required detector environment variable", variable="PROMETHEUS_URL")
-        raise RuntimeError("Missing required environment variable: PROMETHEUS_URL")
+        config["PROMETHEUS_URL"] = "http://localhost:9090"
+        os.environ["PROMETHEUS_URL"] = config["PROMETHEUS_URL"]
+        logger.warning(
+            "PROMETHEUS_URL missing at startup; using local default",
+            prometheus_url=config["PROMETHEUS_URL"],
+        )
 
     health_url = f"{str(config['PROMETHEUS_URL']).rstrip('/')}/-/healthy"
     try:
@@ -348,7 +352,12 @@ app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 
-@app.get("/alerts", response_model=list[Alert], status_code=status.HTTP_200_OK)
+@app.get(
+    "/alerts",
+    response_model=list[Alert],
+    status_code=status.HTTP_200_OK,
+    dependencies=[Depends(verify_api_key)],
+)
 @limiter.limit("60/minute")
 async def get_alerts(request: Request):
     """Returns the list of active/fired alerts."""
@@ -359,7 +368,12 @@ async def get_alerts(request: Request):
         raise internal_error("Failed to return active alerts")
 
 
-@app.get("/alerts/predictive", response_model=list[Alert], status_code=status.HTTP_200_OK)
+@app.get(
+    "/alerts/predictive",
+    response_model=list[Alert],
+    status_code=status.HTTP_200_OK,
+    dependencies=[Depends(verify_api_key)],
+)
 async def get_predictive_alerts():
     """Returns only predictive alerts (type='predictive')."""
     try:
@@ -369,7 +383,12 @@ async def get_predictive_alerts():
         raise internal_error("Failed to return predictive alerts")
 
 
-@app.get("/alerts/correlated", response_model=list[CorrelatedAlert], status_code=status.HTTP_200_OK)
+@app.get(
+    "/alerts/correlated",
+    response_model=list[CorrelatedAlert],
+    status_code=status.HTTP_200_OK,
+    dependencies=[Depends(verify_api_key)],
+)
 async def get_correlated_alerts():
     """
     Returns alerts grouped into correlated groups by temporal proximity.
@@ -388,6 +407,7 @@ async def get_correlated_alerts():
     "/alerts/correlation-stats",
     response_model=CorrelationStatsResponse,
     status_code=status.HTTP_200_OK,
+    dependencies=[Depends(verify_api_key)],
 )
 async def get_correlation_stats():
     """Returns diagnostic statistics about the alert correlator state."""
@@ -486,6 +506,7 @@ def run_async_training(minutes: int):
     "/baseline/train",
     response_model=TrainBaselineResponse,
     status_code=status.HTTP_200_OK,
+    dependencies=[Depends(verify_api_key)],
 )
 async def train_baseline(background_tasks: BackgroundTasks, minutes: int = 30):
     """Triggers historical baseline query and IsolationForest training asynchronously."""

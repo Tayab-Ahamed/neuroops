@@ -65,6 +65,15 @@ class IncidentStore:
                     conn.execute("ALTER TABLE incidents ADD COLUMN model_used TEXT")
                 except sqlite3.OperationalError:
                     pass
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS incident_feedback (
+                        incident_id TEXT PRIMARY KEY,
+                        diagnosis_correct INTEGER NOT NULL,
+                        actual_root_cause TEXT,
+                        notes TEXT,
+                        created_at REAL NOT NULL
+                    )
+                    """)
                 conn.commit()
 
     def save_incident(
@@ -735,4 +744,116 @@ class IncidentStore:
             "overall_rate_pct": round(overall_rate, 1),
             "target_pct": 70,
             "days_with_data": days_with_data,
+        }
+
+    # ── Feedback Loop ──────────────────────────────────────────────────────────
+
+    def save_feedback(
+        self,
+        *,
+        incident_id: str,
+        diagnosis_correct: bool,
+        actual_root_cause: str | None = None,
+        notes: str | None = None,
+    ) -> dict[str, Any]:
+        now = time.time()
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO incident_feedback (
+                        incident_id, diagnosis_correct, actual_root_cause, notes, created_at
+                    ) VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(incident_id) DO UPDATE SET
+                        diagnosis_correct = excluded.diagnosis_correct,
+                        actual_root_cause = excluded.actual_root_cause,
+                        notes = excluded.notes,
+                        created_at = excluded.created_at
+                    """,
+                    (
+                        incident_id,
+                        1 if diagnosis_correct else 0,
+                        actual_root_cause,
+                        notes,
+                        now,
+                    ),
+                )
+                conn.commit()
+        return {
+            "incident_id": incident_id,
+            "diagnosis_correct": bool(diagnosis_correct),
+            "actual_root_cause": actual_root_cause,
+            "notes": notes,
+            "created_at": now,
+        }
+
+    def get_feedback(self, incident_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT * FROM incident_feedback WHERE incident_id = ?",
+                    (incident_id,),
+                ).fetchone()
+        if not row:
+            return None
+        return {
+            "incident_id": row["incident_id"],
+            "diagnosis_correct": bool(row["diagnosis_correct"]),
+            "actual_root_cause": row["actual_root_cause"],
+            "notes": row["notes"],
+            "created_at": row["created_at"],
+        }
+
+    def get_feedback_stats(self) -> dict[str, Any]:
+        with self._lock:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    "SELECT incident_id, diagnosis_correct, created_at FROM incident_feedback"
+                ).fetchall()
+        total = len(rows)
+        correct = sum(1 for row in rows if bool(row["diagnosis_correct"]))
+        incorrect_ids = [
+            row["incident_id"] for row in rows if not bool(row["diagnosis_correct"])
+        ]
+        return {
+            "total_feedback": total,
+            "correct_diagnoses": correct,
+            "incorrect_diagnoses": total - correct,
+            "accuracy": round(correct / total, 4) if total else 0.0,
+            "incorrect_incident_ids": incorrect_ids,
+        }
+
+    # ── SLO / Error Budget ─────────────────────────────────────────────────────
+
+    def get_slo_report(
+        self,
+        sla_threshold_seconds: float = 300.0,
+        error_budget_target: float = 0.99,
+    ) -> dict[str, Any]:
+        """Reports availability and error-budget burn from resolved incidents."""
+        status = self.get_sla_status(sla_threshold_seconds=sla_threshold_seconds)
+        total = status["total_resolved"]
+        breach_rate = status["sla_breach_rate"]
+        availability = 1.0 - breach_rate if total else 1.0
+        budget_total = max(1e-9, 1.0 - error_budget_target)
+        budget_consumed = min(1.0, breach_rate / budget_total) if total else 0.0
+        remaining_pct = round(max(0.0, 1.0 - budget_consumed) * 100.0, 2)
+        if remaining_pct <= 0.0:
+            burn_status = "exhausted"
+        elif remaining_pct < 25.0:
+            burn_status = "warning"
+        else:
+            burn_status = "healthy"
+        return {
+            "slo_target": error_budget_target,
+            "sla_threshold_seconds": sla_threshold_seconds,
+            "total_resolved": total,
+            "sla_breaches": status["sla_breaches"],
+            "sla_breach_rate": breach_rate,
+            "availability": round(availability, 4),
+            "error_budget_consumed_pct": round(budget_consumed * 100.0, 2),
+            "error_budget_remaining_pct": remaining_pct,
+            "burn_rate": round(breach_rate / budget_total, 2) if total else 0.0,
+            "status": burn_status,
+            "autonomous_resolution_rate": status["autonomous_resolution_rate"],
         }

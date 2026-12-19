@@ -72,7 +72,7 @@ async def detective_node(state: AgentState) -> dict:
     structured_llm = llm.with_structured_output(DetectiveOutput)
     findings = await llm_retry(structured_llm.ainvoke)(messages)
 
-    findings_dict = findings.dict()
+    findings_dict = findings.model_dump()
     # Extract tool names called
     tools_called = []
     try:

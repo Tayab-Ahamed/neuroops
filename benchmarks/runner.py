@@ -38,6 +38,12 @@ DEFAULT_DETECTOR_URL = os.getenv("DETECTOR_URL", "http://localhost:8001")
 DEFAULT_AGENT_URL = os.getenv("AGENT_URL", "http://localhost:8002")
 DEFAULT_REMEDIATOR_URL = os.getenv("REMEDIATOR_URL", "http://localhost:8003")
 
+
+def api_key_headers() -> dict[str, str]:
+    """Return the X-API-Key header when NEUROOPS_API_KEY is configured."""
+    key = os.getenv("NEUROOPS_API_KEY", "")
+    return {"X-API-Key": key} if key else {}
+
 # Static estimated manual resolution times (SRE manual MTTR in seconds)
 MANUAL_ESTIMATES = {
     "pod-delete": 300.0,  # 5 mins
@@ -76,7 +82,7 @@ def verify_service_reachable(url: str) -> bool:
     """Checks if a microservice is reachable on its configured URL."""
     try:
         with httpx.Client(timeout=2.0) as client:
-            res = client.get(f"{url}/health")
+            res = client.get(f"{url}/health", headers=api_key_headers())
             return res.status_code == 200
     except Exception:
         return False
@@ -276,7 +282,9 @@ def execute_run(
             else:
                 try:
                     with httpx.Client(timeout=3.0) as client:
-                        response = client.get(f"{detector_url}/alerts")
+                        response = client.get(
+                            f"{detector_url}/alerts", headers=api_key_headers()
+                        )
                         if response.status_code == 200:
                             alerts = response.json()
                             target_alert = next(
@@ -323,7 +331,11 @@ def execute_run(
         else:
             try:
                 with httpx.Client(timeout=120.0) as client:
-                    response = client.post(f"{agent_url}/investigate", json=alert_obj)
+                    response = client.post(
+                        f"{agent_url}/investigate",
+                        json=alert_obj,
+                        headers=api_key_headers(),
+                    )
                     if response.status_code == 200:
                         hypothesis_data = response.json()
                         incident_id = hypothesis_data.get("incident_id", incident_id)
@@ -388,7 +400,11 @@ def execute_run(
         else:
             try:
                 with httpx.Client(timeout=180.0) as client:
-                    response = client.post(f"{remediator_url}/remediate", json=remediation_payload)
+                    response = client.post(
+                        f"{remediator_url}/remediate",
+                        json=remediation_payload,
+                        headers=api_key_headers(),
+                    )
                     if response.status_code == 200:
                         action_res = response.json()
                         remediator_success = action_res.get("success", False)
@@ -441,7 +457,9 @@ def execute_run(
             else:
                 try:
                     with httpx.Client(timeout=3.0) as client:
-                        response = client.get(f"{detector_url}/alerts")
+                        response = client.get(
+                            f"{detector_url}/alerts", headers=api_key_headers()
+                        )
                         if response.status_code == 200:
                             alerts = response.json()
                             target_alert = next(
