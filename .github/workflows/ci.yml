@@ -39,6 +39,23 @@ jobs:
       - name: Test
         run: python -m pytest -q
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Test Web UI escaping
+        run: node --test web-ui/tests/*.test.mjs
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: "v3.16.2"
+
+      - name: Lint Helm chart
+        run: helm lint helm/neuroops
+
+      - name: Render Helm chart
+        run: helm template neuroops helm/neuroops > /dev/null
+
       - name: Validate Compose config
         run: |
           cp .env.example .env
