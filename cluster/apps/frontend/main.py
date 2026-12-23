@@ -1,15 +1,16 @@
-import os
-import httpx
 import logging
+import os
+
+import httpx
 from fastapi import FastAPI, HTTPException
-from prometheus_fastapi_instrumentator import Instrumentator
 from opentelemetry import trace
-from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.resources import Resource
-from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from opentelemetry.propagate import inject
+from opentelemetry.sdk.resources import Resource
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor
+from prometheus_fastapi_instrumentator import Instrumentator
 
 # Set up logging
 logging.basicConfig(level=logging.INFO)
@@ -44,7 +45,7 @@ async def root():
         # Inject tracing headers to propagate span downstream
         headers = {}
         inject(headers)
-        
+
         async with httpx.AsyncClient() as client:
             try:
                 backend_endpoint = f"{BACKEND_URL}/data"
@@ -53,7 +54,7 @@ async def root():
                 if response.status_code != 200:
                     logger.error(f"Backend returned status code {response.status_code}")
                     raise HTTPException(status_code=502, detail="Backend returned error status code")
-                
+
                 backend_data = response.json()
                 return {
                     "message": "Hello from NeuroOps Frontend!",

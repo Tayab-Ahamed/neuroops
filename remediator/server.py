@@ -327,6 +327,30 @@ def extract_service_name(hypothesis: str, reasoning: str) -> str:
     return "backend"  # Default fallback
 
 
+def _approval_target(payload: dict[str, Any]) -> dict[str, Any]:
+    """Extract the fields that define which target an approval is valid for."""
+    return {
+        "action": normalize_action(str(payload.get("recommended_action") or "")),
+        "service": extract_service_name(
+            str(payload.get("hypothesis") or ""), str(payload.get("reasoning") or "")
+        ),
+        "namespace": str(payload.get("namespace") or "neuroops-demo").strip(),
+        "pod_name": payload.get("pod_name") or None,
+        "deployment_name": payload.get("deployment_name") or None,
+        "replicas": payload.get("replicas"),
+        "patch": payload.get("patch") or None,
+        "repo": payload.get("repo") or None,
+    }
+
+
+def _approval_matches_request(record: dict[str, Any], request: RemediationRequest) -> bool:
+    """Return True only when the stored approval evidence matches this request target."""
+    payload = record.get("payload")
+    if not isinstance(payload, dict):
+        return True  # Compatibility for approvals created before evidence was stored.
+    return _approval_target(payload) == _approval_target(request.model_dump(mode="json"))
+
+
 from remediator.chatops import send_slack_alert
 
 
@@ -409,6 +433,26 @@ async def _remediate_impl(request: RemediationRequest) -> ActionResult:
         record = _get_approval(request.incident_id)
         if record and record.get("action") and record["action"] != action_type:
             record = None
+        if record and not _approval_matches_request(record, request):
+            logger.warning(
+                "Rejected request with mismatched approval evidence",
+                incident_id=request.incident_id,
+                action=action_type,
+            )
+            return _record_block(
+                request,
+                request.recommended_action,
+                f"Rejected: Approval evidence for incident '{request.incident_id}' does not "
+                "match this request target.",
+                {
+                    "requires_human_approval": True,
+                    "approval_status": "mismatch",
+                    "blocked_by": "approval_evidence_mismatch",
+                    "policy_decision": policy.decision,
+                    "policy_reason": policy.reason,
+                    "execution_id": execution_id,
+                },
+            )
 
         if record and record.get("status") == "approved":
             approval_source = record.get("source") or "server"

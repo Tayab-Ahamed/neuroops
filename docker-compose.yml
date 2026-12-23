@@ -88,7 +88,7 @@ services:
     env_file:
       - .env
     volumes:
-      - detector-models:/app/models
+      - detector-models:/app/checkpoints
     depends_on:
       prometheus:
         condition: service_healthy

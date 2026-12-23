@@ -92,7 +92,7 @@ async def detective_node(state: AgentState) -> dict:
         for msg in messages:
             if hasattr(msg, "usage_metadata") and isinstance(msg.usage_metadata, dict):
                 val = msg.usage_metadata.get("total_tokens", 0)
-                if isinstance(val, (int, float)) and type(val).__name__ not in (
+                if isinstance(val, int | float) and type(val).__name__ not in (
                     "MagicMock",
                     "Mock",
                 ):
@@ -101,7 +101,7 @@ async def detective_node(state: AgentState) -> dict:
                 usage = msg.response_metadata.get("token_usage")
                 if isinstance(usage, dict):
                     val = usage.get("total_tokens", 0)
-                    if isinstance(val, (int, float)) and type(val).__name__ not in (
+                    if isinstance(val, int | float) and type(val).__name__ not in (
                         "MagicMock",
                         "Mock",
                     ):

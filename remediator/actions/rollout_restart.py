@@ -1,5 +1,5 @@
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from kubernetes import client
 
@@ -57,7 +57,7 @@ def rollout_restart_deployment(namespace: str, deployment_name: str) -> ActionRe
                 return skipped_not_found(start_time)
             raise
 
-        restarted_at = datetime.now(timezone.utc).isoformat()
+        restarted_at = datetime.now(UTC).isoformat()
         body = {
             "spec": {
                 "template": {

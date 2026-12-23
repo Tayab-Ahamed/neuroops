@@ -14,8 +14,8 @@ from fastapi.testclient import TestClient
 from remediator.actions import ActionResult
 from remediator.server import (
     actions_history,
-    approval_records,
     app,
+    approval_records,
     flapping_history,
     limiter,
     remediation_store,
@@ -668,6 +668,53 @@ def test_approval_api_persists_and_consumes_approval(monkeypatch):
 
     remaining = client.get("/approvals").json()
     assert all(item["incident_id"] != "inc-api-approval" for item in remaining)
+
+
+def test_approval_evidence_must_match_request_target():
+    payload = {
+        "incident_id": "inc-evidence-binding",
+        "hypothesis": "Deploy failure on backend",
+        "confidence": 0.89,
+        "recommended_action": "rollback",
+        "requires_human_approval": False,
+        "reasoning": "Suspect deployment found",
+        "deployment_name": "backend-deploy",
+    }
+    with (
+        patch("remediator.server.prompt_human", return_value=False),
+        patch("remediator.server.send_slack_alert"),
+    ):
+        first = client.post("/remediate", json=payload)
+    assert first.status_code == 200
+    assert first.json()["success"] is False
+
+    decision = client.post(
+        "/approvals/inc-evidence-binding", json={"decision": "approved", "source": "api"}
+    )
+    assert decision.status_code == 200
+    assert decision.json()["status"] == "approved"
+
+    mock_result = ActionResult(
+        success=True, action_taken="Rolled back deployment", duration_seconds=0.2
+    )
+    tampered = {**payload, "deployment_name": "other-deploy"}
+    with patch("remediator.server.rollback_deployment", return_value=mock_result) as mock_rollback:
+        blocked = client.post("/remediate", json=tampered)
+    assert blocked.status_code == 200
+    assert blocked.json()["success"] is False
+    assert "does not match" in blocked.json()["action_taken"]
+    assert blocked.json()["metadata"]["blocked_by"] == "approval_evidence_mismatch"
+    mock_rollback.assert_not_called()
+
+    remaining = client.get("/approvals").json()
+    record = next(item for item in remaining if item["incident_id"] == "inc-evidence-binding")
+    assert record["status"] == "approved"
+
+    with patch("remediator.server.rollback_deployment", return_value=mock_result) as mock_rollback:
+        retry = client.post("/remediate", json=payload)
+    assert retry.status_code == 200
+    assert retry.json()["success"] is True
+    mock_rollback.assert_called_once()
 
 
 def test_consume_approval_is_atomic_across_store_instances(tmp_path):

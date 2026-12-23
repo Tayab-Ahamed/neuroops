@@ -252,6 +252,8 @@ REMEDIATION_MAX_REPLICAS=20           # Maximum replicas for scale actions
 | `POST` | `/investigate` | Trigger RCA for an alert |
 | `GET` | `/incidents` | All persisted incidents |
 | `GET` | `/incidents/{id}` | Single incident + full RCA trace |
+| `GET` | `/incidents/{id}/trace` | Step-by-step reasoning trace for one incident |
+| `POST` | `/incidents/{id}/replay` | Replay the persisted reasoning trace |
 | `GET` | `/incidents/{id}/similar` | Top-K similar incidents (RAG) |
 | `GET` | `/incidents/{id}/report` | Markdown incident report with trace and remediation result |
 | `POST` | `/incidents/{id}/feedback` | Record operator feedback on diagnosis accuracy |
@@ -291,6 +293,7 @@ neuroops/
 ├── observability/         # OTel collector config, Grafana dashboards, CLI replay tool
 ├── benchmarks/            # Chaos benchmark runner + report generator
 ├── web-ui/                # Orbital Command Hub (real-time HTML dashboard)
+├── helm/                  # Production Helm chart + shared remediator database PVC
 ├── cluster/               # Kubernetes manifests + LitmusChaos experiments
 ├── docker-compose.yml
 ├── Makefile

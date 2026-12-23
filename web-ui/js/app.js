@@ -380,10 +380,10 @@ function renderPredictivePanel() {
 
   panel.style.display = 'block';
   list.innerHTML = items.map(a => {
-    const svc   = a.service || 'unknown';
+    const svc   = esc(a.service || 'unknown');
     const score = typeof a.anomaly_score === 'number' ? a.anomaly_score.toFixed(3) : '—';
     const metric = a.metric_snapshot
-      ? Object.entries(a.metric_snapshot).slice(0, 2).map(([k, v]) => `${k}: ${parseFloat(v).toFixed(2)}`).join(' · ')
+      ? Object.entries(a.metric_snapshot).slice(0, 2).map(([k, v]) => `${esc(k)}: ${esc(parseFloat(v).toFixed(2))}`).join(' · ')
       : '';
     return `
       <div class="predictive-item">
@@ -789,7 +789,7 @@ function incCardHTML(inc, idx = 0) {
   const auto      = !inc.requires_human_approval;
   const age       = formatAge(inc.created_at);
   const mttr      = inc.mttr_seconds ? formatDuration(inc.mttr_seconds) : '—';
-  const action    = (inc.recommended_action || 'none').replace(/_/g, ' ');
+  const action    = esc((inc.recommended_action || 'none').replace(/_/g, ' '));
 
   const agents = AGENT_CONFIG.map((a, i) => {
     const done = (inc.trace || []).some(t => t.agent === a.key);
@@ -798,16 +798,16 @@ function incCardHTML(inc, idx = 0) {
   }).join('');
 
   return `
-    <div class="inc-card sev-${sev.toLowerCase()}" onclick="openAutopsy('${inc.incident_id}')" style="animation-delay:${idx*60}ms">
+    <div class="inc-card sev-${esc(sev.toLowerCase())}" onclick="openAutopsy('${esc(inc.incident_id)}')" style="animation-delay:${idx*60}ms">
       <div class="inc-card-top">
         <div>
-          <div class="inc-id">${inc.incident_id}</div>
-          <div class="inc-service">${inc.service || '—'}</div>
+          <div class="inc-id">${esc(inc.incident_id)}</div>
+          <div class="inc-service">${esc(inc.service || '—')}</div>
         </div>
         <div class="inc-age">${age}</div>
       </div>
       <div class="inc-badges">
-        <span class="sev-badge ${sev.toLowerCase()}">${sev}</span>
+        <span class="sev-badge ${esc(sev.toLowerCase())}">${esc(sev)}</span>
         <span class="mode-badge ${auto ? '' : 'human'}">${auto ? '⚡ AUTO' : '👤 P2 GATE'}</span>
         <span class="font-code text-dim" style="font-size:9px;margin-left:auto;">${action} · ${mttr}</span>
       </div>
@@ -846,21 +846,21 @@ function renderIncidentsPage() {
     const confClass = conf >= 0.8 ? 'high' : conf >= 0.6 ? 'medium' : 'low';
     const auto      = !inc.requires_human_approval;
     const mttr      = inc.mttr_seconds ? formatDuration(inc.mttr_seconds) : '—';
-    const action    = (inc.recommended_action || 'none').replace(/_/g, ' ');
-    const preview   = stripHtml(inc.hypothesis || '').substring(0, 110);
+    const action    = esc((inc.recommended_action || 'none').replace(/_/g, ' '));
+    const preview   = esc(stripHtml(inc.hypothesis || '').substring(0, 110));
 
     return `
       <div class="glass-panel" style="cursor:pointer;transition:all 0.3s;"
-           onclick="openAutopsy('${inc.incident_id}')"
+           onclick="openAutopsy('${esc(inc.incident_id)}')"
            onmouseover="this.style.borderColor='rgba(34,211,238,0.4)'"
            onmouseout="this.style.borderColor=''">
         <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;">
           <div>
-            <div class="font-code text-teal" style="font-size:12px;font-weight:600;">${inc.incident_id}</div>
-            <div style="font-size:17px;font-weight:700;color:var(--text-primary);margin-top:2px;">${inc.service}</div>
+            <div class="font-code text-teal" style="font-size:12px;font-weight:600;">${esc(inc.incident_id)}</div>
+            <div style="font-size:17px;font-weight:700;color:var(--text-primary);margin-top:2px;">${esc(inc.service)}</div>
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;align-items:center;">
-            <span class="sev-badge ${sev.toLowerCase()}">${sev}</span>
+            <span class="sev-badge ${esc(sev.toLowerCase())}">${esc(sev)}</span>
             <span class="mode-badge ${auto ? '' : 'human'}">${auto ? '⚡ AUTO' : '👤 P2 GATE'}</span>
           </div>
         </div>
@@ -962,7 +962,7 @@ async function fetchAndRenderMttrComparison() {
     
     rowsHtml += `
       <g>
-        <text x="5" y="${y + 14}" fill="var(--text-secondary)" font-size="10.5" font-family="var(--font-ui)" font-weight="500">${item.scenario}</text>
+        <text x="5" y="${y + 14}" fill="var(--text-secondary)" font-size="10.5" font-family="var(--font-ui)" font-weight="500">${esc(item.scenario)}</text>
         <rect class="bar-rect" data-width="${baseW}" x="120" y="${y}" width="0" height="6" fill="rgba(100, 180, 220, 0.12)" stroke="rgba(100, 180, 220, 0.25)" rx="1.5"/>
         <text x="${120 + baseW + 6}" y="${y + 6}" fill="var(--text-dim)" font-size="8.5" font-family="var(--font-code)">${Math.round(item.baseline_mttr_seconds)}s</text>
         <rect class="bar-rect agent" data-width="${agentW}" x="120" y="${y + 10}" width="0" height="6" fill="var(--green-dim)" stroke="var(--green)" rx="1.5"/>
@@ -1395,16 +1395,16 @@ function renderPostmortems() {
       <div style="padding:16px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:16px;cursor:pointer;transition:background 0.2s;"
            onmouseover="this.style.background='rgba(34,211,238,0.04)'"
            onmouseout="this.style.background=''"
-           onclick="openAutopsy('${inc.incident_id}')">
+           onclick="openAutopsy('${esc(inc.incident_id)}')">
         <div style="width:3px;height:36px;background:var(--green);box-shadow:0 0 8px var(--green);border-radius:2px;flex-shrink:0;"></div>
         <div style="flex:1;">
           <div style="display:flex;align-items:center;gap:8px;">
-            <span class="font-code" style="font-size:12px;color:var(--teal-bright);font-weight:600;">${inc.incident_id}</span>
-            <span style="font-size:13px;font-weight:700;color:var(--text-primary);">${inc.service}</span>
+            <span class="font-code" style="font-size:12px;color:var(--teal-bright);font-weight:600;">${esc(inc.incident_id)}</span>
+            <span style="font-size:13px;font-weight:700;color:var(--text-primary);">${esc(inc.service)}</span>
             <span class="mode-badge" style="margin-left:auto;">⚡ AUTO-RESOLVED</span>
           </div>
           <div style="font-size:11px;color:var(--text-dim);margin-top:4px;font-family:var(--font-code);">
-            MTTR: ${mttr} · Action: ${(inc.recommended_action||'—').replace(/_/g,' ')} · ${formatAge(inc.created_at)}
+            MTTR: ${mttr} · Action: ${esc((inc.recommended_action||'—').replace(/_/g,' '))} · ${formatAge(inc.created_at)}
           </div>
         </div>
         <div style="font-size:20px;opacity:0.4;">▶</div>
@@ -1685,11 +1685,11 @@ function renderAutopsyGraph(inc) {
   const getFindings = (agentKey) => {
     const step = trace.find(t => t.agent === agentKey);
     if (!step) return "No key findings reported by agent.";
-    let txt = step.action || "Analyzed incident state.";
+    let txt = esc(step.action || "Analyzed incident state.");
     if (step.findings && typeof step.findings === 'object') {
       const details = Object.entries(step.findings)
         .filter(([k, v]) => v !== null && !(Array.isArray(v) && !v.length))
-        .map(([k, v]) => `<strong>${k}:</strong> ${Array.isArray(v) ? v.join(', ') : v}`)
+        .map(([k, v]) => `<strong>${esc(k)}:</strong> ${esc(Array.isArray(v) ? v.join(', ') : v)}`)
         .join(' · ');
       if (details) txt += `<br><span style="color:var(--teal-bright); font-size:9.5px; margin-top:4px; display:block;">${details}</span>`;
     }
@@ -1808,7 +1808,8 @@ function setupNodeClick(nodeId, agentKey, findingsText) {
 }
 
 function renderAutopsyHypothesis(inc) {
-  setEl('aut-hypothesis-new', inc.hypothesis || 'Awaiting supervisor synthesis...');
+  const hypEl = document.getElementById('aut-hypothesis-new');
+  if (hypEl) hypEl.innerHTML = safeHypothesis(inc.hypothesis || 'Awaiting supervisor synthesis...');
   
   const hypothesisCard = document.getElementById('hypothesis-card-new');
   if (hypothesisCard) {
@@ -1893,8 +1894,8 @@ function renderAutopsyRemediationLog(inc) {
       prRow.style.display = 'flex';
       prRow.innerHTML = `
         <span class="log-label">GITHUB PR</span>
-        <a href="${inc.remediation_result.pr_url || '#'}" target="_blank" class="action-chip-mono" style="color:var(--violet-bright); border-color:var(--border-violet);">
-          PR #${inc.remediation_result.pr_number} ↗
+        <a href="${safeUrl(inc.remediation_result.pr_url)}" target="_blank" rel="noopener noreferrer" class="action-chip-mono" style="color:var(--violet-bright); border-color:var(--border-violet);">
+          PR #${esc(inc.remediation_result.pr_number)} ↗
         </a>
       `;
     } else if (inc.recommended_action === 'open_pr') {
@@ -2159,7 +2160,7 @@ function showToast(msg, type = 'info') {
   const toast = document.createElement('div');
   toast.className = `toast ${type}`;
   const icon = { success: '✓', danger: '✕', info: '⬡' }[type] || '⬡';
-  toast.innerHTML = `<span class="toast-icon">${icon}</span><span>${msg}</span>`;
+  toast.innerHTML = `<span class="toast-icon">${icon}</span><span>${esc(msg)}</span>`;
   c.appendChild(toast);
   setTimeout(() => {
     toast.style.animation = 'toast-out 0.4s var(--ease) forwards';
@@ -2168,9 +2169,31 @@ function showToast(msg, type = 'info') {
 }
 
 // ── Utilities ─────────────────────────────────────────────────
+function esc(value) {
+  return String(value ?? '').replace(/[&<>"']/g, ch => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[ch]));
+}
+
+// Allow only simple emphasis tags in hypothesis text; escape everything else.
+function safeHypothesis(text) {
+  return esc(text)
+    .replace(/&lt;(\/?)(strong|b)&gt;/gi, '<$1$2>')
+    .replace(/&lt;br\s*\/?&gt;/gi, '<br>');
+}
+
+function safeUrl(url) {
+  try {
+    const parsed = new URL(String(url));
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? esc(parsed.href) : '#';
+  } catch {
+    return '#';
+  }
+}
+
 function setEl(id, val) {
   const el = document.getElementById(id);
-  if (el) el.innerHTML = String(val);
+  if (el) el.textContent = String(val ?? '');
 }
 
 function formatAge(ts) {

@@ -114,7 +114,7 @@ def generate_postmortem(request: Any, result: Any) -> str:
     # ── 4. Real Token Cost Accounting ───────────────────────────────────────────
     # Try to get actual token count from request (stored in tokens_used if available)
     tokens_used = getattr(request, "tokens_used", None)
-    if tokens_used is None or not isinstance(tokens_used, (int, float)) or tokens_used <= 0:
+    if tokens_used is None or not isinstance(tokens_used, int | float) or tokens_used <= 0:
         # Reasonable estimate based on confidence and action complexity
         tokens_used = 4800 if request.confidence > 0.6 else 1800
     tokens_used = int(tokens_used)

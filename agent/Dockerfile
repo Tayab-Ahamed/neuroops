@@ -16,8 +16,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy the rest of the application source code
 COPY . .
 
-# Create a non-root user 'neuroops' (uid 1001)
+# Create a non-root user 'neuroops' (uid 1001) and writable data directories
 RUN useradd -u 1001 -m neuroops && \
+    mkdir -p /app/checkpoints /app/postmortems && \
     chown -R neuroops:neuroops /app
 
 # Set the active user to 'neuroops'

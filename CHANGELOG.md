@@ -27,6 +27,11 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 ### Fixed
 - 20 broken tests in `remediator/tests/` (timeout message mismatch, bare Exception not caught, isatty guard)
 - Action exception handling, timeout loops, verifier retries, detector scraper failures, and non-ASCII auth header comparison
+- Approved actions now verify that the request target matches the stored approval evidence (service, namespace, pod/deployment, replicas, patch, repo)
+- Detector model checkpoints now mount at the actual checkpoint path, and container images create writable data directories for non-root users
+- Web UI escapes incident text before rendering to prevent HTML and script injection
+- Agent `/investigate` errors no longer expose internal exception details to callers
+- Ruff lint failures cleaned up and a GitHub Actions CI workflow added for lint, tests, and Compose config validation
 
 ---
 

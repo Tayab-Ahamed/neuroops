@@ -1,15 +1,16 @@
-import os
-import httpx
 import logging
+import os
+
+import httpx
 from fastapi import FastAPI, HTTPException
-from prometheus_fastapi_instrumentator import Instrumentator
 from opentelemetry import trace
-from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.resources import Resource
-from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from opentelemetry.propagate import inject
+from opentelemetry.sdk.resources import Resource
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor
+from prometheus_fastapi_instrumentator import Instrumentator
 
 # Set up logging
 logging.basicConfig(level=logging.INFO)
@@ -44,7 +45,7 @@ async def data():
         # Inject tracing headers to propagate span downstream
         headers = {}
         inject(headers)
-        
+
         async with httpx.AsyncClient() as client:
             try:
                 database_endpoint = f"{DATABASE_URL}/query"
@@ -53,7 +54,7 @@ async def data():
                 if response.status_code != 200:
                     logger.error(f"Database-stub returned status code {response.status_code}")
                     raise HTTPException(status_code=502, detail="Database stub returned error status code")
-                
+
                 db_data = response.json()
                 return {
                     "status": "success",

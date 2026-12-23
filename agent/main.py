@@ -320,8 +320,8 @@ async def investigate(request: Request, alert: Alert, execute_remediation: bool 
     except Exception as e:
         if _prom_enabled:
             RCA_ERRORS.inc()
-        logger.error("Failed executing RCA graph", error=str(e))
-        raise HTTPException(status_code=500, detail=f"Diagnostic error: {str(e)}")
+        logger.error("Failed executing RCA graph", error=str(e), exc_info=True)
+        raise HTTPException(status_code=500, detail="Diagnostic error")
 
 
 @app.get("/health")

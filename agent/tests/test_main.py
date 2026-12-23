@@ -113,7 +113,8 @@ def test_investigate_endpoint_error(mock_ainvoke):
 
     response = client.post("/investigate", json=alert_payload)
     assert response.status_code == 500
-    assert "LangGraph fatal error" in response.json()["detail"]
+    assert response.json()["detail"] == "Diagnostic error"
+    assert "LangGraph fatal error" not in response.json()["detail"]
 
 
 def test_analytics_endpoints():

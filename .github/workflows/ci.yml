@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            agent/requirements.txt
+            detector/requirements.txt
+            remediator/requirements.txt
+            benchmarks/requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r detector/requirements.txt
+          pip install -r remediator/requirements.txt
+          pip install -r benchmarks/requirements.txt
+          pip install -r agent/requirements.txt
+          pip install ruff==0.8.6
+
+      - name: Lint
+        run: ruff check .
+
+      - name: Test
+        run: python -m pytest -q
+
+      - name: Validate Compose config
+        run: |
+          cp .env.example .env
+          docker compose config -q
